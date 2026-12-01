@@ -48,6 +48,7 @@ from tem_workbench.components import shared_spectra
 from tem_workbench.components.component_batch import ComponentBatch
 from tem_workbench.storage import folder_paths
 from tem_workbench.storage.workspace_state import WorkspaceState
+from tem_workbench.storage.map_results import LatestMaps, image_key
 from tem_workbench.storage.repeat_regions import RepeatRegions
 from tem_workbench.storage.preview_files import PreviewBatch, sidecar_path
 from tem_workbench.storage.workbench_project import Project
@@ -86,6 +87,7 @@ class Workbench:
         self.root = Path(root).resolve()
         self.config_path = Path(config_path or self.root/'.tem-paths.json')
         self.workspace = WorkspaceState(self.config_path)
+        self.latest_maps = LatestMaps(self.config_path)
         self.config = folder_paths.resolve_config(config, self.root)
         self.engine = Engine(self.config)
         self.figure_index = FigureMetadataIndex(Path(self.config['output_root']) / 'figures' / 'image-metadata-index.json', self.engine.dm_reader)
@@ -100,6 +102,7 @@ class Workbench:
         self.preview_batch = None
         self.demo_download = DemoDownload(demo_data.DIRECTORY/'packs')
         self.jobs = {}
+        self.map_restore_requests = {}
         self.grid_thread = None
         self.closing = False
         self.job_lock = threading.RLock()
@@ -197,7 +200,7 @@ class Workbench:
                 'material_presets': MATERIAL_PRESETS,
                 'template_count': len(self.engine.templates), 'fcc_reference': True, 'scale_modes': ['fixed', 'auto_uniform', 'auto_hcp_ac', 'auto_hcp_ratio'],
                 'fft_reconstruction': True, 'crop_exports': True, 'spectrum_exports': True, 'map_exports': True, 'map_export_styles': True, 'map_export_overlays': True, 'spectrum_export_fps': 30, 'spectrum_export_max_frames': SPECTRUM_MAX_FRAMES, 'region_previews': True, 'live_spectrum_previews': True, 'fft_log16': True, 'fft_processing': True, 'fft_tukey': True, 'direct_diffraction': 'direct-spots-v2', 'diffraction_translation': 'shared-center-v1', 'phase_comparison': 'shared-evidence-v1',
-                'scale_penalty': True, 'grid_rescore': True, 'grid_zones': True, 'grid_job': self.grid_summary(), 'overlap_rim_sampling': True, 'overlap_passing_strength': True,
+                'scale_penalty': True, 'grid_rescore': True, 'grid_zones': True, 'grid_job': self.grid_summary(), 'saved_maps': True, 'overlap_rim_sampling': True, 'overlap_passing_strength': True,
                 'peak_evidence': peak_evidence.VERSION, 'separate_peak_penalties': True, 'double_diffraction_scoring': True, 'brightness_grouping': True, 'fft_brightness_grouping': True, 'omega_positional_falloff': True, 'peak_evidence_falloff': True, 'check_passing': True, 'refinement_policy': adaptive_refinement.VERSION, 'bundled_demo': demo_data.ID}
 
     def set_folders(self, data, output):
@@ -591,7 +594,10 @@ class Workbench:
                     job['execution']['status'] = ''
                     job['execution']['elapsed_seconds'] = round(time.monotonic()-started, 2)
                     job['state'] = 'error' if job['error'] else 'cancelled' if job['cancel'] else 'complete'
+                    if job['state'] == 'complete' and not job.get('_batch'):
+                        job['persistence'] = dict(state='saving')
                     LOG.info('Grid %s %s: %s analysed; %s map regions', job['id'][:8], job['state'], job['processed'], sum(r['leaf'] for r in job['regions']))
+                self.persist_grid(job['id'])
         with self.job_lock:
             self.grid_thread = threading.Thread(target=work, daemon=True, name='tem-grid')
             self.grid_thread.start()
@@ -637,10 +643,62 @@ class Workbench:
     def best_zones(region):
         return phase_support.best_zones(region, PHASES)
 
+    def persist_grid(self, job_id):
+        store = getattr(self, 'latest_maps', None)
+        if store is None:
+            return
+        with store.lock:
+            with self.job_lock:
+                job = self.jobs.get(job_id)
+                if not job or job['state'] != 'complete' or job.get('error') or job.get('_batch') or job.get('_forgotten'):
+                    return
+                restored = job.get('persistence', {}).get('restored', False)
+                job['persistence'] = dict(state='saving', restored=restored)
+                snapshot = copy.deepcopy({k: v for k, v in job.items() if k != '_rescore_token'})
+                version = job.get('_analysis_version', self.engine.version)
+            try:
+                saved_at = store.save(snapshot, version)
+                persistence = dict(state='saved', saved_at=saved_at, restored=restored)
+            except Exception as exc:
+                LOG.exception('Could not save latest map %s', job_id[:8])
+                persistence = dict(state='error', error=str(exc), restored=restored)
+            with self.job_lock:
+                job['persistence'] = persistence
+
+    def restore_grid(self, source):
+        """Load one matching map lazily; an active computation keeps ownership."""
+        with self.latest_maps.lock:
+            with self.job_lock:
+                if any(j['state'] == 'running' or j.get('persistence', {}).get('state') == 'saving' for j in self.jobs.values()):
+                    return None
+                current = next((j for j in self.jobs.values() if not j.get('_batch') and
+                                not j.get('_forgotten') and j['state'] == 'complete' and
+                                image_key(j['source']) == image_key(source)), None)
+                if current is not None:
+                    return self.status(current['id'])
+            job = self.latest_maps.load(source)
+            if job is None:
+                return None
+            with self.job_lock:
+                # A grid may have started while the file was being read.
+                if any(j['state'] == 'running' or j.get('persistence', {}).get('state') == 'saving' for j in self.jobs.values()):
+                    return None
+                self.jobs = {job['id']: job}
+                return self.status(job['id'])
+
+    def forget_grid(self, source):
+        with self.latest_maps.lock:
+            self.latest_maps.remove(source)
+            with self.job_lock:
+                for job in self.jobs.values():
+                    if image_key(job['source']) == image_key(source):
+                        job['_forgotten'] = True
+                        job['cancel'] = True
+
     def grid_summary(self):
         """Reconnect a page to the latest interactive job without copying its fits."""
         with self.job_lock:
-            job = next((j for j in self.jobs.values() if not j.get('_batch')), None)
+            job = next((j for j in self.jobs.values() if not j.get('_batch') and not j.get('_forgotten')), None)
             if job is None:
                 return None
             return copy.deepcopy({key: job[key] for key in
@@ -656,7 +714,10 @@ class Workbench:
             result['cancelling'] = bool(job['cancel'] and job['state'] == 'running')
             regions = list(job['regions'])
             result['can_rescore'] = (not job.get('component') and job['state'] != 'running' and
+                                     job.get('_analysis_version') in (None, getattr(self.engine, 'version', None)) and
                                      all('_fit_cache' in r for r in regions))
+            result['analysis_version'] = job.get('_analysis_version', getattr(self.engine, 'version', None))
+            result['previous_engine'] = job.get('_analysis_version') not in (None, getattr(self.engine, 'version', None))
             result['regions'] = ([{k: v for k, v in r.items() if not k.startswith('_')} for r in regions] if full else
                                  [{'id': r['id'], 'roi': r['roi'], 'label': r['classification']['label'],
                                    'leaf': r['leaf'], 'depth': r['depth'], 'elapsed_ms': r['elapsed_ms'],
@@ -676,6 +737,8 @@ class Workbench:
                 raise ValueError('Finish or cancel the grid before adjusting its penalty.')
             if job.get('component'):
                 raise ValueError('Rerun PCA/NMF mapping to apply changed fitting settings.')
+            if job.get('_analysis_version') not in (None, getattr(self.engine, 'version', None)):
+                raise ValueError('This saved map used different analysis code. Run a new grid before adjusting fitting weights.')
             if job['settings'].get('material') == 'unknown':
                 strength = 0.
             missing_weight = peak_evidence.missing_weight(job['settings']) if missing_weight is None else peak_evidence.validate_missing_weight(missing_weight)
@@ -725,7 +788,8 @@ class Workbench:
                 check_current()
                 job.update(updated)
                 LOG.info('Grid %s reweighted: scale penalty %.3f; weak bonus %.3f; missing penalty %.3f', job_id[:8], strength, evidence_weight, missing_weight)
-                return self.status(job_id)
+            self.persist_grid(job_id)
+            return self.status(job_id)
         finally:
             with self.job_lock:
                 if job.get('_rescore_token') is token:
@@ -924,7 +988,7 @@ class Workbench:
         stamp = datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')
         target = output/f"{stamp}_{safe_name(result['source']['name'])}_{kind}_{uuid.uuid4().hex[:6]}.json"
         result['saved_at'] = datetime.now().astimezone().isoformat()
-        result['engine_sha256'] = self.engine.version
+        result['engine_sha256'] = result.get('analysis_version') or self.engine.version
         result['limits'] = json.loads((RESOURCES/'engine_provenance.json').read_text())['limits']
         with target.open('x') as f:
             json.dump(result, f, indent=2, allow_nan=False)
@@ -1058,6 +1122,19 @@ def make_handler(app):
                     self.send(app.window_probe.status(query['id'][0]))
                 elif url.path == '/api/job':
                     self.send(app.status(query['id'][0]))
+                elif url.path == '/api/maps/latest':
+                    with app.lock:
+                        viewer = query.get('viewer', [''])[0][:128]
+                        request = int(query.get('request', ['0'])[0])
+                        if viewer and request < app.map_restore_requests.get(viewer, -1):
+                            self.send({'job': None})
+                        else:
+                            if viewer:
+                                app.map_restore_requests[viewer] = request
+                                if len(app.map_restore_requests) > 128:
+                                    del app.map_restore_requests[next(iter(app.map_restore_requests))]
+                            source = app.engine.load(query['file_id'][0])['info']
+                            self.send({'job': app.restore_grid(source)})
                 elif url.path == '/api/region-preview':
                     with app.lock:
                         item=app.engine.loaded.get(query['id'][0])
@@ -1071,7 +1148,7 @@ def make_handler(app):
                         preview=app.engine.native_preview(item) if query.get('native') == ['1'] else item['preview']
                     self.send(preview, 'image/png')
                 else:
-                    path = {'/': ROOT/'web/index.html', '/export-notice.js': ROOT/'web/export-notice.js', '/app.js': ROOT/'web/app.js', '/map-export.js': ROOT/'web/map-export.js', '/crystal-viewer.js': ROOT/'web/crystal-viewer.js', '/kinematic-diffraction.js': ROOT/'web/kinematic-diffraction.js', '/crystal-viewer.css': ROOT/'web/crystal-viewer.css', '/popup-controls.js': ROOT/'web/popup-controls.js', '/diagnostics.js': ROOT/'web/diagnostics.js', '/region-selection.js': ROOT/'web/region-selection.js', '/fft-masking.js': ROOT/'web/fft-masking.js', '/live-preview.js': ROOT/'web/live-preview.js', '/favicon.svg': ROOT/'web/favicon.svg', '/favicon.ico': ROOT/'web/favicon.svg', '/style.css': ROOT/'web/style.css', '/acquisition-map.js': ROOT/'web/acquisition-map.js', '/repeat-regions.js': ROOT/'web/repeat-regions.js', '/window-size.js': ROOT/'web/window-size.js', '/shared-spectra.js': ROOT/'web/shared-spectra.js', '/component-batch.js': ROOT/'web/component-batch.js', '/phase-blend.js': ROOT/'web/phase-blend.js', '/beta-omega.js': ROOT/'web/beta-omega.js', '/double-diffraction.js': ROOT/'web/double-diffraction.js'}.get(url.path)
+                    path = {'/': ROOT/'web/index.html', '/export-notice.js': ROOT/'web/export-notice.js', '/app.js': ROOT/'web/app.js', '/map-export.js': ROOT/'web/map-export.js', '/map-fft-insets.js': ROOT/'web/map-fft-insets.js', '/crystal-viewer.js': ROOT/'web/crystal-viewer.js', '/kinematic-diffraction.js': ROOT/'web/kinematic-diffraction.js', '/crystal-viewer.css': ROOT/'web/crystal-viewer.css', '/popup-controls.js': ROOT/'web/popup-controls.js', '/diagnostics.js': ROOT/'web/diagnostics.js', '/region-selection.js': ROOT/'web/region-selection.js', '/fft-masking.js': ROOT/'web/fft-masking.js', '/live-preview.js': ROOT/'web/live-preview.js', '/favicon.svg': ROOT/'web/favicon.svg', '/favicon.ico': ROOT/'web/favicon.svg', '/style.css': ROOT/'web/style.css', '/acquisition-map.js': ROOT/'web/acquisition-map.js', '/repeat-regions.js': ROOT/'web/repeat-regions.js', '/window-size.js': ROOT/'web/window-size.js', '/shared-spectra.js': ROOT/'web/shared-spectra.js', '/component-batch.js': ROOT/'web/component-batch.js', '/phase-blend.js': ROOT/'web/phase-blend.js', '/beta-omega.js': ROOT/'web/beta-omega.js', '/double-diffraction.js': ROOT/'web/double-diffraction.js'}.get(url.path)
                     if not path:
                         self.send({'error':'Not found'}, status=404); return
                     self.send(path.read_bytes(), mimetypes.guess_type(path.name)[0] or 'text/plain')
@@ -1330,6 +1407,14 @@ def make_handler(app):
                     app.cancel_grid(body['job_id'])
                     LOG.info('Grid %s cancellation requested', body['job_id'][:8])
                     self.send({'ok':True})
+                elif self.path == '/api/maps/forget':
+                    with app.lock:
+                        source = app.engine.load(body['file_id'])['info']
+                        app.forget_grid(source)
+                    self.send({'ok': True})
+                elif self.path == '/api/maps/retry':
+                    app.persist_grid(body['job_id'])
+                    self.send(app.status(body['job_id']))
                 elif self.path == '/api/ifft':
                     self.send(app.reconstruct_fft(body))
                 elif self.path == '/api/export-crop':

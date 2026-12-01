@@ -368,17 +368,17 @@ function zoneIndices(model,notation=$('hcp-notation').value){
  const divisor=indices.reduce((g,n)=>indexGcd(g,Math.abs(n)),0)||1;
  return indices.map(n=>n/divisor);
 }
-function planeIndices(model,hkl,sign=1){
+function planeIndices(model,hkl,sign=1,notation=$('hcp-notation').value){
  const [h,k,l]=hkl.map(n=>n*sign);
  // Preserve reflection order: plane indices must not be reduced by their GCD.
- return ['HCP','OMEGA'].includes(model.phase)&&$('hcp-notation').value!=='3'?[h,k,-h-k,l]:[h,k,l];
+ return ['HCP','OMEGA'].includes(model.phase)&&notation!=='3'?[h,k,-h-k,l]:[h,k,l];
 }
 function indexLabel(indices,brackets='[]'){
  // Combining overlines also work in plain-text SVG tooltips.
  return brackets[0]+indices.map(n=>n<0?Array.from(String(-n),digit=>digit+'\u0305').join(''):String(n)).join(' ')+brackets[1];
 }
-function zoneLabel(model){return indexLabel(zoneIndices(model))}
-function planeLabel(model,hkl,sign=1){return indexLabel(planeIndices(model,hkl,sign),'()')}
+function zoneLabel(model,notation){return indexLabel(zoneIndices(model,notation))}
+function planeLabel(model,hkl,sign=1,notation){return indexLabel(planeIndices(model,hkl,sign,notation),'()')}
 // Presentation preference only: do not invalidate analysis or change symbol identity.
 $('hcp-notation').value=readPreference('tem-hcp-notation','4')==='3'?'3':'4';
 $('hcp-notation').onchange=()=>{
@@ -630,6 +630,7 @@ async function openFile(){
  abandonAnalysis();
  fittingLimitDrag=null;fittingLimitsLocal=false;
  $('g-max').value=10;$('fft-g-min').value=2.5;
+ MapFftInsets.entries('');
  const version=++sourceRequest;generation++;pending=false;meta=null;result=null;fftRaw=null;detectorRaw=null;opened=false;drag=null;maskDrag=null;displayedDiffraction=null;snapPointer=null;radiusDrag=null;peakUndo=[];document.body.classList.remove('editing-peaks');
  scheduleOverlapPreview();syncMapLoading();finishSpectrumLoading();clearSpectrumDisplay();beginSpectrumLoading();hideRegionPreview();hoverCache.clear();syncSpectrumExportControls();resetRegionEditor();renderSavedRegions();renderFavorites();$('save-region').disabled=true;
  message('Opening source image…');
@@ -656,6 +657,7 @@ async function openFile(){
   const selectedBookmark=WorkbenchWorkspace.bookmark(diffractionBookmarkProject,'diffraction');
   const bookmark=selectedBookmark.file===id?selectedBookmark:WorkbenchWorkspace.bookmark(openedFile?.source_id||'demo','diffraction');
   if(!isDiffraction()&&bookmark.file===id&&['x','y','w','h'].every(k=>Number.isFinite(bookmark.roi?.[k])))roi={...bookmark.roi};
+  if(config?.saved_maps)await restoreLastMap();if(version!==sourceRequest)return;
   updateBox(true);rememberDiffractionLocation();renderSavedRegions();schedule(0);
   document.dispatchEvent(new Event('tem-image-opened'));
   message(isDiffraction()?'Direct diffraction: check the beam centre, mask the beam stop if needed, and inspect the spot fits.':'');
@@ -876,24 +878,24 @@ function screenReasons(m){
 }
 function screenLabel(m){return m.valid?'Pass':'Below\n'+(screenReasons(m)[0]||'fit screen').replace(' strong profiles',' strong').replace('peak coverage','coverage')}
 function bestModel(data,phase){return data.models.find(m=>m.phase===phase&&m.valid)??data.models.find(m=>m.phase===phase)}
-function overlayModels(data,choice,{vectors=false}={}){
+function overlayModels(data,choice,{vectors=false,phases=null}={}){
  if(choice==='passing'){
   const seen=new Set(),models=[...data.models.filter(m=>m.valid),...(data.classification?.combined_fit?.valid?combinedFitComponents(data):[])]
-   .filter(m=>enabledPhases.includes(m.phase)).sort(compareRank).filter(m=>{
+   .filter(m=>(phases||enabledPhases).includes(m.phase)).sort(compareRank).filter(m=>{
     const key=JSON.stringify([m.phase,m.predicted_nodes??[m.zone_3index,m.rotation_deg,m.shared_scale]]);
     if(seen.has(key))return false;seen.add(key);return true;
    });
-  if(vectors&&enabledPhases.includes('BCC')&&enabledPhases.includes('OMEGA')&&data.beta_omega?.fit?.valid)models.push(...data.beta_omega.components.filter(c=>c.active&&c.vector_model).map(c=>c.vector_model));
+  if(vectors&&(phases||enabledPhases).includes('BCC')&&(phases||enabledPhases).includes('OMEGA')&&data.beta_omega?.fit?.valid)models.push(...data.beta_omega.components.filter(c=>c.active&&c.vector_model).map(c=>c.vector_model));
   return models;
  }
  if(choice==='related')return vectors?(data.beta_omega?.components||[]).filter(c=>c.active&&c.vector_model).map(c=>c.vector_model):[];
  if(choice==='winner'||choice==='winner_any'){
   if(data.beta_omega?.selected&&(choice==='winner_any'||data.beta_omega.fit?.valid))return vectors?data.beta_omega.components.filter(c=>c.active&&c.vector_model).map(c=>c.vector_model):[];
   if(combinedFitSelected(data))return combinedFitComponents(data);
-  return data.models.filter(model=>enabledPhases.includes(model.phase)&&(choice==='winner_any'||model.valid)).sort(compareRank).slice(0,1);
+  return data.models.filter(model=>(phases||enabledPhases).includes(model.phase)&&(choice==='winner_any'||model.valid)).sort(compareRank).slice(0,1);
  }
- const phases=choice==='all'?PHASES:choice==='both'?['HCP','BCC']:PHASES.includes(choice)?[choice]:[];
- return phases.filter(phase=>enabledPhases.includes(phase)).map(phase=>bestModel(data,phase)).filter(Boolean);
+ const selectedPhases=choice==='all'?PHASES:choice==='both'?['HCP','BCC']:PHASES.includes(choice)?[choice]:[];
+ return selectedPhases.filter(phase=>(phases||enabledPhases).includes(phase)).map(phase=>bestModel(data,phase)).filter(Boolean);
 }
 function geometryFits(data){
  const p=data.periodicity||{};
@@ -1037,8 +1039,8 @@ function markerShape(x,y,mode,attrs={},r=7){
 function peakMarker(x,y,mode,attrs={}){
  return markerShape(x,y,mode,{'data-marker-kind':'measured',...attrs},mode==='open-crosshair'?8:mode==='circle'?3:4);
 }
-function peakNumberLabel(x,y,id,scale=1,attrs={}){
- if(!$('show-peak-numbers').checked||id==null)return null;
+function peakNumberLabel(x,y,id,scale=1,attrs={},view=null){
+ if(!(view?view.control('show-peak-numbers'):$('show-peak-numbers')).checked||id==null)return null;
  return el('text',{x:x+5*scale,y:y-5*scale,fill:'#ffffff','font-size':7*scale,stroke:'#05090e','stroke-width':1.8*scale,'paint-order':'stroke','data-profile-number':id,...attrs},String(id));
 }
 function syncPhaseMarkerControls(){
@@ -1050,8 +1052,8 @@ function syncPhaseMarkerControls(){
 // Display names use crystallographic notation, without those slot numbers.
 const fitVariantColors={};
 function orientationColorKey(key){return /^(HCP|BCC|FCC|ORT|OMEGA):[1-9]\d*$/.test(key)}
-function defaultOrientationColor(phase,index){
- const base=phaseColors[phase];if(index===1)return base;
+function defaultOrientationColor(phase,index,colours=phaseColors){
+ const base=colours[phase];if(index===1)return base;
  const [r,g,b]=[1,3,5].map(i=>parseInt(base.slice(i,i+2),16)/255),hi=Math.max(r,g,b),lo=Math.min(r,g,b),d=hi-lo;
  let h=d===0?0:hi===r?((g-b)/d)%6:hi===g?(b-r)/d+2:(r-g)/d+4;
  h=((h*60+(index-1)*137.508)%360+360)%360/60;
@@ -1059,21 +1061,23 @@ function defaultOrientationColor(phase,index){
  const rgb=h<1?[c,x,0]:h<2?[x,c,0]:h<3?[0,c,x]:h<4?[0,x,c]:h<5?[x,0,c]:[c,0,x];
  return '#'+rgb.map(v=>Math.round((v+m)*255).toString(16).padStart(2,'0')).join('');
 }
-function independentFitStyle(model,data=result){
- const phase=model.phase,plain={name:phaseLabel(phase),color:phaseColors[phase],colorTarget:'phase:'+phase};
- if($('omega-color-by').value==='phase')return plain;
+function independentFitStyle(model,data=result,view=null){
+ const control=view?.control||$,colours=view?.colours||phaseColors;
+ const phase=model.phase,plain={name:phaseLabel(phase,data?.settings?.material),color:colours[phase],colorTarget:'phase:'+phase};
+ if(control('omega-color-by').value==='phase')return plain;
  const candidates=(data?.models||[]).filter(m=>m.phase===phase).sort(compareRank);
  const index=candidates.findIndex(m=>m===model||(m.predicted_nodes&&model.predicted_nodes&&JSON.stringify(m.predicted_nodes)===JSON.stringify(model.predicted_nodes)));
  if(index<0)return plain;
  const key=phase+':'+(index+1);
- return {name:phaseLabel(phase),color:fitVariantColors[key]||defaultOrientationColor(phase,index+1),colorTarget:'orientation:'+key};
+ return {name:phaseLabel(phase,data?.settings?.material),color:(view?.fitColours||fitVariantColors)[key]||defaultOrientationColor(phase,index+1,colours),colorTarget:'orientation:'+key};
 }
-function vectorFitStyle(model){
- const linked=result?.beta_omega,component=linked?.components.find(c=>c.vector_model===model);
- return component?{name:betaOmegaLabel(component.id,linked),color:betaOmegaComponentColor(component,linked),colorTarget:betaOmegaColorTarget(component)}:independentFitStyle(model);
+function vectorFitStyle(model,view=null){
+ const data=view?.data||result,linked=data?.beta_omega,component=linked?.components.find(c=>c.vector_model===model);
+ return component?{name:betaOmegaLabel(component.id,linked,data?.settings?.material),color:betaOmegaComponentColor(component,linked,view),colorTarget:betaOmegaColorTarget(component,view)}:independentFitStyle(model,data,view);
 }
-function weakMarker(x,y,id){
- const choice=$('weak-marker').value,mode=choice==='follow'?$('peak-marker').value:choice;
+function weakMarker(x,y,id,view=null){
+ const control=view?.control||$;
+ const choice=control('weak-marker').value,mode=choice==='follow'?control('peak-marker').value:choice;
  const attrs={stroke:'#ffffff','stroke-width':1,opacity:.9,'data-marker-kind':'weak','data-weak-profile':id};
  if(choice==='follow')attrs['stroke-dasharray']='2 2';
  if(choice==='dot')return markerShape(x,y,'circle',{...attrs,fill:'#fff',stroke:'none'},1.5);
@@ -1107,13 +1111,14 @@ async function decodeSpectrumImage(images){
  for(let i=0;i<pixels.data.length;i+=4)histogram[precise?(pixels.data[i]<<8)|pixels.data[i+1]:pixels.data[i]]++;
  return {canvas,pixels,precise,histogram,maximum,limits:images.fft_log_limits||[0,1]};
 }
-function colourSpectrum(raw,imageKind){
+function colourSpectrum(raw,imageKind,view=null){
+ const control=view?.control||$;
  const {canvas,pixels,precise,histogram,maximum,limits}=raw,ctx=canvas.getContext('2d');
  const percentile=f=>{let sum=0;for(let i=0;i<=maximum;i++){sum+=histogram[i];if(sum>=(raw.sampleCount??canvas.width*canvas.height)*f)return i}return maximum};
- const lo=percentile(Number($('contrast').value)/100),high=clamp(Number($('fft-white').value)||99.8,91,100),hi=percentile(high/100);
- const linear=$('fft-curve').value==='linear'&&precise&&!raw.detector;
+ const lo=percentile(Number(control('contrast').value)/100),high=clamp(Number(control('fft-white').value)||99.8,91,100),hi=percentile(high/100);
+ const linear=control('fft-curve').value==='linear'&&precise&&!raw.detector;
  const transform=code=>{if(!linear)return code;const intensity=Math.expm1(limits[0]+code/maximum*(limits[1]-limits[0]));return imageKind==='diffraction'?intensity:Math.sqrt(intensity)};
- const lowValue=transform(lo),span=Math.max(transform(hi)-lowValue,1e-12),lookup=new Uint8ClampedArray((maximum+1)*3),palette=SPECTRUM_PALETTES[$('palette').value]||MAGMA;
+ const lowValue=transform(lo),span=Math.max(transform(hi)-lowValue,1e-12),lookup=new Uint8ClampedArray((maximum+1)*3),palette=SPECTRUM_PALETTES[control('palette').value]||MAGMA;
  for(let code=0;code<=maximum;code++){
   const v=Math.round(clamp((transform(code)-lowValue)/span,0,1)*255),rgb=palette[v];
   lookup.set(rgb,code*3);
@@ -1128,9 +1133,9 @@ function spectrumTicks(extent){
  const count=Math.floor(limit/step);
  return Array.from({length:count*2+1},(_,i)=>(i-count)*step);
 }
-function drawSpectrumAxes(extent,qp,data=result){
- const axes=$('fft-axes');axes.replaceChildren();
- if(showDetectorSignal&&detectorRaw)axes.append(el('text',{x:0,y:-3,fill:'#aab9c8','font-size':7.5},processedSignalCaption(data)));
+function drawSpectrumAxes(extent,qp,data=result,view=null){
+ const axes=view?.axes||$('fft-axes');axes.replaceChildren();
+ if(view?view.processed:showDetectorSignal&&detectorRaw)axes.append(el('text',{x:0,y:-3,fill:'#aab9c8','font-size':7.5},processedSignalCaption(data)));
  for(const q of spectrumTicks(extent)){
   if(q>=extent[0]&&q<=extent[1]){
    const [x]=qp(q,0);
@@ -1151,9 +1156,10 @@ function syncSpectrumOverlays(){
  renderSpectrumLegend();syncFFTZoom();drawSnapOverlays();
  if(!$('spectrum-hover').hidden)showSpectrumHover();
 }
-function drawFittingBand(qp){
- const outer=fittingLimitDrag?currentFittingLimits().outer:(result.spectrum.g_max??result.settings.g_max??10);
- const inner=fittingLimitDrag?currentFittingLimits().inner:(result.spectrum.g_min??result.settings.g_min??result.settings.diffraction?.exclude_radius_nm_inv??3);
+function drawFittingBand(qp,view=null){
+ const data=view?.data||result;
+ const outer=(!view&&fittingLimitDrag)?currentFittingLimits().outer:(data.spectrum.g_max??data.settings.g_max??10);
+ const inner=(!view&&fittingLimitDrag)?currentFittingLimits().inner:(data.spectrum.g_min??data.settings.g_min??data.settings.diffraction?.exclude_radius_nm_inv??3);
  const [cx,cy]=qp(0,0),rx=Math.abs(qp(outer,0)[0]-cx),ry=Math.abs(qp(0,outer)[1]-cy);
  const ix=Math.abs(qp(inner,0)[0]-cx),iy=Math.abs(qp(0,inner)[1]-cy);
  const group=el('svg',{x:0,y:0,width:420,height:420,viewBox:'0 0 420 420',overflow:'hidden','pointer-events':'none','data-fitting-band':`${inner}-${outer}`});
@@ -1164,20 +1170,21 @@ function drawFittingBand(qp){
   // Keep a handle available even when central exclusion is zero.
   const boundary=el('ellipse',{cx,cy,rx:xr,ry:yr,fill:'none',stroke:'#b3c2d0','stroke-width':.7,'stroke-dasharray':'3 3',opacity:.8});
   boundary.append(el('title',{},`${description}: ${r} ${reciprocalUnit()}. Shaded areas are excluded from fitting.`));group.append(boundary);
-  const kind=r===outer?'outer':'inner',theta=fittingHandleAngles[kind],hx=cx+Math.cos(theta)*xr,hy=cy-Math.sin(theta)*yr;
+  const kind=r===outer?'outer':'inner',theta=(view?.fittingAngles||fittingHandleAngles)[kind],hx=cx+Math.cos(theta)*xr,hy=cy-Math.sin(theta)*yr;
   group.append(el('text',{x:clamp(hx,38,382),y:clamp(hy-10,10,410),fill:'#c2cfda','font-size':8,'text-anchor':'middle',stroke:'#05090e','stroke-width':2.5,'paint-order':'stroke'},`${r.toFixed(1)} ${reciprocalUnit()}`));
-  fittingLimitHandle(group,kind,hx,hy,6,Math.atan2(hy-cy,hx-cx)*180/Math.PI);
+  if(!view)fittingLimitHandle(group,kind,hx,hy,6,Math.atan2(hy-cy,hx-cx)*180/Math.PI);
  }
- $('fft-overlay').prepend(group);
+ (view?.overlay||$('fft-overlay')).prepend(group);
 }
 // Diagnostic markers only: never add observations or change candidate scoring.
-function drawForbiddenReflections(fits,qp){
- const host=$('forbidden-list'),details=$('forbidden-details');host.replaceChildren();
+function drawForbiddenReflections(fits,qp,view=null){
+ const control=view?.control||$;
+ const host=view?document.createElement('div'):control('forbidden-list'),details=view?document.createElement('div'):control('forbidden-details');host.replaceChildren();
  const models=[...new Set(fits.filter(f=>!f.geometry).map(f=>f.model))];
  details.hidden=!models.length;
  for(const model of models){
   const report=model.forbidden_reflections,section=document.createElement('div');section.className='forbidden-fit';
-  const heading=document.createElement('strong');heading.textContent=`${phaseLabel(model.phase)} ${zoneLabel(model)}`;heading.style.color=phaseColors[model.phase];section.append(heading);
+  const heading=document.createElement('strong');heading.textContent=`${phaseLabel(model.phase,view?.data?.settings?.material)} ${zoneLabel(model)}`;heading.style.color=phaseColors[model.phase];section.append(heading);
   const status=document.createElement('p');
   if(!report)status.textContent='Reanalyse to check forbidden positions.';
   else if(report.status==='not_applicable')status.textContent='No absence rules for generic primitive orthorhombic.';
@@ -1188,20 +1195,21 @@ function drawForbiddenReflections(fits,qp){
    const rule=document.createElement('p');rule.textContent=report.rule;section.append(rule);
    const list=document.createElement('ul'),listed=new Set();
    for(const hit of report.hits){
-    const plane=planeLabel(model,hit.hkl),label=`${phaseLabel(model.phase)} ${plane} · profile ${hit.profile_id} · offset ${hit.residual_nm_inv.toFixed(3)} nm⁻¹`;
+    const plane=planeLabel(model,hit.hkl,1,control('hcp-notation').value),label=`${phaseLabel(model.phase,view?.data?.settings?.material)} ${plane} · profile ${hit.profile_id} · offset ${hit.residual_nm_inv.toFixed(3)} nm⁻¹`;
     // Conjugates are one profile; retain both actual observed positions on the image.
     if(!listed.has(hit.profile_id)){const row=document.createElement('li');row.textContent=label;list.append(row);listed.add(hit.profile_id)}
-    if(!$('show-forbidden').checked||($('double-diffraction-marker').value!=='off'&&model.double_diffraction?.hits.some(h=>h.profile_id===hit.profile_id&&Math.hypot(h.observed_q[0]-hit.observed_q[0],h.observed_q[1]-hit.observed_q[1])<1e-7)))continue;
+    if(!control('show-forbidden').checked||(control('double-diffraction-marker').value!=='off'&&model.double_diffraction?.hits.some(h=>h.profile_id===hit.profile_id&&Math.hypot(h.observed_q[0]-hit.observed_q[0],h.observed_q[1]-hit.observed_q[1])<1e-7)))continue;
     const[x,y]=qp(...hit.observed_q);if(x<0||x>420||y<0||y>420)continue;
     const shape=markerShape(x,y,'triangle',{stroke:'#ffbd69','stroke-width':1.4,fill:'none','data-marker-kind':'forbidden','data-marker-phase':model.phase},10);
-    shape.removeAttribute('class');shape.append(el('title',{},`${label} · ${report.rule} · diagnostic only`));$('fft-overlay').append(shape);
+    shape.removeAttribute('class');shape.append(el('title',{},`${label} · ${report.rule} · diagnostic only`));(view?.overlay||control('fft-overlay')).append(shape);
    }
    section.append(list);
   }
   section.append(status);host.append(section);
  }
 }
-function drawFitPredictions(fits,qp,overlay=$('fft-overlay')){
+function drawFitPredictions(fits,qp,overlay=$('fft-overlay'),view=null){
+const control=view?.control||$;
 const shownWeak=new Set(),positions=new Map();
 for(const f of fits){
  const matched=new Set(f.model.matches.map(m=>m.node_index));
@@ -1213,12 +1221,12 @@ for(const f of fits){
    const attrs={stroke:f.color,'stroke-width':1.2,fill:'none'};
    if(weak)attrs['stroke-dasharray']='5 3';else if(!f.model.valid)attrs['stroke-dasharray']='2 2';else if(!supported)attrs['stroke-dasharray']='1 3';
    if(evidence?.status==='unassessable')attrs.opacity=.35;
-   const styleId=f.geometry?(f.model===result.periodicity.primary_lattice?'primary-geometry-marker':'secondary-geometry-marker'):(f.model.phase.toLowerCase()+'-marker');
-   const shapeMode=$(styleId).value;
+   const styleId=f.geometry?(f.model===(view?.data||result).periodicity.primary_lattice?'primary-geometry-marker':'secondary-geometry-marker'):(f.model.phase.toLowerCase()+'-marker');
+   const shapeMode=control(styleId).value;
    const evidenceText=supported?'matched original detected profile':weak?`weak local maximum ${evidence.weak_id}, local contrast ${evidence.local_contrast.toFixed(1)}, offset ${evidence.offset_nm_inv.toFixed(3)} nm⁻¹`:evidence?.status==='unassessable'?'not reliably assessable':'no strong or qualifying weak maximum assigned';
    if(shapeMode!=='off'){
-    const title=f.geometry?`${f.name||'Geometry'} ${indexLabel(node.coefficients_mn.map(n=>sign*n),'()')}`:`${f.name} ${planeLabel(f.model,node.hkl,sign)} · ${f.model.valid?'passes screen':'below threshold'} · ${evidenceText}`;
-    const entry={shapeMode,title,attrs:{...attrs,'data-marker-kind':'prediction','data-marker-phase':f.geometry?'geometry':f.model.phase,'data-marker-shape':shapeMode,'data-legend-label':f.geometry?f.name:f.name+' '+zoneLabel(f.model),'data-legend-color-target':f.colorTarget||''}};
+    const title=f.geometry?`${f.name||'Geometry'} ${indexLabel(node.coefficients_mn.map(n=>sign*n),'()')}`:`${f.name} ${planeLabel(f.model,node.hkl,sign,control('hcp-notation').value)} · ${f.model.valid?'passes screen':'below threshold'} · ${evidenceText}`;
+    const entry={shapeMode,title,attrs:{...attrs,'data-marker-kind':'prediction','data-marker-phase':f.geometry?'geometry':f.model.phase,'data-marker-shape':shapeMode,'data-legend-label':f.geometry?f.name:f.name+' '+zoneLabel(f.model,control('hcp-notation').value),'data-legend-color-target':f.colorTarget||''}};
     if(f.geometry){const shape=markerShape(x,y,shapeMode,entry.attrs,7);shape.append(el('title',{},title));overlay.append(shape)}
     else{
      const match=f.model.matches.find(m=>m.node_index===nodeIndex),q=node.q.map(v=>v*sign);
@@ -1232,7 +1240,7 @@ for(const f of fits){
     const observations=evidence.observed_spots?(sign===1?evidence.observed_spots:[]):[[sign*evidence.observed_q[0],sign*evidence.observed_q[1]]];
     for(const q of observations){
      const key=JSON.stringify([evidence.weak_id,...q]);if(shownWeak.has(key))continue;shownWeak.add(key);
-     const [wx,wy]=qp(q[0],q[1]),mark=weakMarker(wx,wy,evidence.weak_id);
+     const [wx,wy]=qp(q[0],q[1]),mark=weakMarker(wx,wy,evidence.weak_id,view);
      if(mark){mark.append(el('title',{},'Weak detection · '+evidenceText));overlay.append(mark)}
     }
    }
@@ -1248,23 +1256,27 @@ for(const f of fits){
   }else{const entry=entries[0],shape=markerShape(px,py,entry.shapeMode,entry.attrs,7);shape.append(el('title',{},entry.title));overlay.append(shape)}
  }
 }
+function drawSpectrumContent(data,qp,view=null){
+ const control=view?.control||$,target=view?.overlay||$('fft-overlay');
+ if(!view||view.showBand!==false)drawFittingBand(qp,view);const overlay=control('overlay').value;const marker=control('peak-marker').value;if(marker!=='off'&&!betaOmegaOverlayActive(data,view))for(const p of data.spectrum.peaks){for(const q of (p.observed_spots||[[p.qx,p.qy],[-p.qx,-p.qy]])){const[x,y]=qp(q[0],q[1]);const manual=(p.manual_observed_spots||[]).some(m=>Math.hypot(m[0]-q[0],m[1]-q[1])<1e-8);const attrs={stroke:manual?'#ff8ac3':'#ffffff','stroke-width':1,fill:'none','data-measured-profile':p.profile_id,'data-manual-peak':manual?'true':'false'};const shape=peakMarker(x,y,marker,attrs);shape.append(el('title',{},`${manual?'Manual observation · ':''}Measured profile ${p.profile_id} · g ${p.g_nm_inv.toFixed(3)} ${reciprocalUnit()}`));target.append(shape);const label=peakNumberLabel(x,y,p.profile_id,1,{},view);if(label)target.append(label)}}const fits=[];
+for(const model of overlayModels(data,overlay,{phases:view?.phases}))fits.push({model,...independentFitStyle(model,data,view),geometry:false});
+if(overlay==='geometry')fits.push(...geometryFits(data));
+if(overlay==='custom'){
+ for(const key of (view?.chosenFits||chosenFits)){if(key.startsWith('phase-')){const m=data.models[Number(key.slice(6))];if(m)fits.push({model:m,...independentFitStyle(m,data,view),geometry:false})}else{const fit=geometryFits(data).find(f=>f.key===key);if(fit)fits.push(fit)}}
+}
+ drawFitPredictions(fits,qp,target,view);
+ drawBetaOmega(data,qp,view);
+ drawForbiddenReflections(fits,qp,view);
+ drawDoubleDiffraction(fits,qp,view);
+ drawReflectionVectors(qp,view);
+ if(!view&&data.image_kind==='diffraction')drawDetectorExclusions(qp);
+}
 function drawFFT(){
  if(typeof syncCrystalViewerControl==='function')syncCrystalViewerControl();
  if(!peakEditing())hideSpectrumHover();
  if(!result){drawLiveSpectrumPreview();return}if(!fftRaw)return;
  $('fft-image').setAttribute('href',colourSpectrum(showDetectorSignal&&detectorRaw?detectorRaw:fftRaw,result.image_kind));$('contrast-value').textContent=$('contrast').value+'%';
- const ex=result.spectrum.extent;const qp=(x,y)=>[(x-ex[0])/(ex[1]-ex[0])*420,(ex[3]-y)/(ex[3]-ex[2])*420];$('fft-overlay').replaceChildren();drawSpectrumAxes(ex,qp);drawFittingBand(qp);const overlay=$('overlay').value;const marker=$('peak-marker').value;if(marker!=='off'&&!betaOmegaOverlayActive(result))for(const p of result.spectrum.peaks){for(const q of (p.observed_spots||[[p.qx,p.qy],[-p.qx,-p.qy]])){const[x,y]=qp(q[0],q[1]);const manual=(p.manual_observed_spots||[]).some(m=>Math.hypot(m[0]-q[0],m[1]-q[1])<1e-8);const attrs={stroke:manual?'#ff8ac3':'#ffffff','stroke-width':1,fill:'none','data-measured-profile':p.profile_id,'data-manual-peak':manual?'true':'false'};const shape=peakMarker(x,y,marker,attrs);shape.append(el('title',{},`${manual?'Manual observation · ':''}Measured profile ${p.profile_id} · g ${p.g_nm_inv.toFixed(3)} ${reciprocalUnit()}`));$('fft-overlay').append(shape);const label=peakNumberLabel(x,y,p.profile_id);if(label)$('fft-overlay').append(label)}}const fits=[];
-for(const model of overlayModels(result,overlay))fits.push({model,...independentFitStyle(model),geometry:false});
-if(overlay==='geometry')fits.push(...geometryFits(result));
-if(overlay==='custom'){
- for(const key of chosenFits){if(key.startsWith('phase-')){const m=result.models[Number(key.slice(6))];if(m)fits.push({model:m,...independentFitStyle(m),geometry:false})}else{const fit=geometryFits(result).find(f=>f.key===key);if(fit)fits.push(fit)}}
-}
- drawFitPredictions(fits,qp);
- drawBetaOmega(result,qp);
- drawForbiddenReflections(fits,qp);
- drawDoubleDiffraction(fits,qp);
- drawReflectionVectors(qp);
- if(result.image_kind==='diffraction')drawDetectorExclusions(qp);
+ const ex=result.spectrum.extent,qp=(x,y)=>[(x-ex[0])/(ex[1]-ex[0])*420,(ex[3]-y)/(ex[3]-ex[2])*420];$('fft-overlay').replaceChildren();drawSpectrumAxes(ex,qp);drawSpectrumContent(result,qp);
  syncSpectrumOverlays();
 }
 // Read the rendered overlays so hidden marker types and unused evidence styles
@@ -2228,6 +2240,33 @@ const savedOpacity=readPreference('tem-grid-opacity',12);
 if(Number.isFinite(savedOpacity))$('grid-opacity').value=clamp(savedOpacity,0,100);
 updateGridOpacity();
 function isGridRunning(){return gridStarting||Boolean(jobId&&(trackedGrid?.id===jobId?trackedGrid.state==='running':!grid||grid.state==='running'))}
+let gridRestoreRequest=0,gridRestoring=false;
+const gridViewerId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+async function restoreLastMap(){
+ if(!config?.saved_maps||!meta||isDiffraction()||isGridRunning())return;
+ const serial=++gridRestoreRequest,source=sourceRequest,id=fileId;
+ gridRestoring=true;$('run-grid').disabled=true;$('retry-map-save').hidden=true;
+ $('grid-status').textContent='Restoring saved map…';
+ try{
+  const {job}=await api('maps/latest?file_id='+encodeURIComponent(id)+'&viewer='+gridViewerId+'&request='+source);
+  if(serial!==gridRestoreRequest||source!==sourceRequest||isGridRunning())return;
+  if(job&&gridMatchesSource(job)){
+   trackedGrid=job;jobId=job.id;grid=job;rememberGrid(jobId);restoreGridControls(job);
+   drawGrid();gridStatus(job);updateGridProgress(job);
+   if(job.persistence?.state==='saving')poll(job.id);
+  }else if(!grid)$('grid-status').textContent='Run grid to create a map. Completed maps save automatically for this image.';
+ }catch(error){
+  if(serial!==gridRestoreRequest||source!==sourceRequest)return;
+  $('grid-status').textContent=error.message;
+  $('retry-map-save').hidden=false;$('retry-map-save').textContent='Retry restore';
+ }finally{if(serial===gridRestoreRequest){gridRestoring=false;$('run-grid').disabled=isGridRunning()||batchRunning||!meta||isDiffraction();updatePenaltyControls()}}
+}
+$('retry-map-save').onclick=async()=>{
+ if(!grid||!jobId||$('retry-map-save').textContent==='Retry restore'){await restoreLastMap();return}
+ const id=jobId;$('retry-map-save').disabled=true;
+ try{const status=await api('maps/retry',{job_id:id});if(id!==jobId)return;trackedGrid=status;if(gridMatchesSource(status))grid=status;gridStatus(status)}
+ catch(error){message(error.message,true)}finally{$('retry-map-save').disabled=false}
+};
 function gridSessionKey(){return 'tem-grid-session:'+(config.state_namespace||config.data_root)}
 function rememberGrid(id){writePreference(gridSessionKey(),id)}
 function gridMatchesSource(job){
@@ -2258,12 +2297,13 @@ async function openInitialImage(){
  const initial=lastImage||activeFile||projectFiles().find(f=>f.id===config.default_file)||projectFiles().find(f=>!f.raster||f.calibrated)||projectFiles()[0];
  if(initial){$('file-search').value='';renderFileList()}
  if(!recovery)rememberGrid(null);
+ if(config.saved_maps&&recovery?.state==='running'){trackedGrid=recovery;jobId=recovery.id}
  if(initial){
   $('file').value=initial.id;
   const opening=openFile(),version=sourceRequest;
   await opening;if(version!==sourceRequest)return;
  }else{document.querySelector('.workspace').hidden=true;message('No diffraction images in this project. Choose another project or switch to AZtec.');}
- if(!recovery)return;
+ if(!recovery||(config.saved_maps&&recovery.state!=='running'&&grid))return;
  trackedGrid=recovery;jobId=recovery.id;rememberGrid(jobId);
  updateGridProgress(recovery);
  if(gridMatchesSource(recovery)){restoreGridControls(recovery);schedule(0)}
@@ -2289,6 +2329,10 @@ function gridStatus(status=grid){
  reportJobError('grid',grid.id,grid.error?'Grid stopped: '+grid.error:'');
  $('grid-status').textContent=`${grid.processed} regions analysed · ${grid.pending} pending · ${grid.cancelling?'stopping':grid.state}${grid.execution?` · ${grid.execution.workers} worker${grid.execution.workers===1?'':'s'} · ${grid.execution.elapsed_seconds.toFixed(1)} s${grid.execution.status?' · '+grid.execution.status:''}`:''}${grid.error?' — '+grid.error:''}`+(grid.rescore?` · reweighted in ${(grid.rescore.elapsed_ms/1000).toFixed(2)} s using cached fits`:'');
  if(progress&&grid.state==='running')$('grid-status').textContent=`${grid.grid.component_method.toUpperCase()} · ${progress.stage} · ${progress.completed||0}/${progress.total||0} · ${grid.execution.elapsed_seconds.toFixed(1)} s`;
+ const saved=grid.persistence;
+ if(saved)$('grid-status').textContent+=saved.state==='saving'?' · Saving map…':saved.state==='error'?' · Map not saved: '+saved.error:saved.restored?' · Restored saved map':' · Map saved';
+ if(grid.previous_engine)$('grid-status').textContent+=' · Saved with earlier analysis code; rerun to change fitting weights.';
+ $('retry-map-save').hidden=saved?.state!=='error';$('retry-map-save').textContent='Retry save';
 }
 let gridPollTimer=null;
 async function poll(id){
@@ -2301,7 +2345,7 @@ async function poll(id){
   drawGrid();gridStatus(status);
   if(!matchingSource)$('grid-status').textContent+=' · '+(config.files.some(f=>f.id===status.source.id)?'Another image is open; map hidden.':'Source image unavailable or changed; map hidden.');
   $('run-grid').disabled=running||batchRunning||!meta||isDiffraction();$('cancel-grid').disabled=!running||status.cancelling;
-  if(running)gridPollTimer=setTimeout(()=>poll(id),600);
+  if(running||status.persistence?.state==='saving')gridPollTimer=setTimeout(()=>poll(id),600);
   updatePenaltyControls();
  }catch(e){if(id===jobId){
   if(e.status===400||e.status===404){
@@ -2316,11 +2360,12 @@ async function poll(id){
  }}
 }
 $('run-grid').onclick=async()=>{
- if(!meta||isDiffraction()||isGridRunning()||batchRunning)return;
+ if(!meta||isDiffraction()||isGridRunning()||gridRestoring||batchRunning)return;
  if(overlapRequest()&&!config?.overlap_maps){message('Restart TEM Workbench and reload to enable overlapping maps.',true);return}
  try{
   checkOverlapCapability();
   gridStarting=true;
+  gridRestoreRequest++;
   rescoreRevision++;rescorePending=false;clearTimeout(rescoreTimer);
   hideRegionPreview();$('run-grid').disabled=true;$('clear-grid').disabled=true;$('cancel-grid').disabled=true;
   const d=await api('grid',{...requestBody(),count:Number($('grid-count').value),adaptive:$('adaptive').checked,minimum_nm:Number($('grid-min').value),check_passing:$('adaptive').checked&&$('check-passing').checked,workers:Number($('grid-workers').value),overlap:overlapRequest(),component:componentRequest()});
@@ -2331,12 +2376,14 @@ $('run-grid').onclick=async()=>{
 $('cancel-grid').onclick=async()=>{try{await api('cancel',{job_id:jobId});$('cancel-grid').disabled=true}catch(e){message(e.message,true)}};
 $('clear-grid').onclick=()=>{
  const id=jobId,running=isGridRunning();
+ gridRestoreRequest++;gridRestoring=false;$('retry-map-save').hidden=true;
  rescoreRevision++;rescorePending=false;clearTimeout(rescoreTimer);
  jobId=null;trackedGrid=null;rememberGrid(null);clearJobProgress('grid');grid=null;drawGrid();
  $('run-grid').disabled=batchRunning||isDiffraction();$('cancel-grid').disabled=true;
  $('grid-status').textContent='Grid cleared. Run grid to create a new map.';
  $('grid-progress').hidden=true;
  if(id&&running)api('cancel',{job_id:id}).catch(e=>message(e.message,true));
+ if(config?.saved_maps&&meta)api('maps/forget',{file_id:fileId}).catch(e=>message('The map was cleared from view, but its saved copy could not be removed. '+e.message,true));
 };
 const exportButtonTimers=new Map();
 const exportNotice=WorkbenchExportNotice.show;
@@ -3724,13 +3771,13 @@ function appendSpectrumExportLegend(svg){
  }
  svg.append(group);return y+6+12; // Includes the viewBox's -12 top edge.
 }
-function spectrumSnapshot(){
+function spectrumSnapshot(includeLegend=true){
  const svg=$('fft').cloneNode(true),markers=[...$('fft').querySelectorAll('.spectrum-marker')].map(m=>{const b=m.getBBox();return {x:b.x+b.width/2,y:b.y+b.height/2,offset:Number(m.getAttribute('data-motion-offset'))||0}});
  svg.querySelectorAll('.manual-snap-overlay,[data-fitting-handle]').forEach(n=>n.remove());
  svg.setAttribute('font-family','Arial, sans-serif');
  for(const node of [svg,...svg.querySelectorAll('[id]')])node.removeAttribute('id');
  for(const attribute of ['tabindex','role','aria-controls','aria-haspopup','aria-label'])svg.removeAttribute(attribute);
- const height=appendSpectrumExportLegend(svg);
+ const height=includeLegend?appendSpectrumExportLegend(svg):452;
  svg.setAttribute('viewBox',`-28 -12 464 ${height}`);
  svg.insertBefore(el('rect',{x:-28,y:-12,width:464,height,fill:'#05090e'}),svg.firstChild);
  for(const img of svg.querySelectorAll('image'))img.setAttribute('style','image-rendering:pixelated');
@@ -3814,19 +3861,52 @@ function mapSnapshot(choice=MapPngExport.settings()){
   if(overlap&&view==='spread')legend.push(...shown.map(p=>({text:phaseLabel(p),colour:phaseColors[p]})));
   return {svg:copy,source,width,height,file_id:fileId,choice,composition:{width,height,fieldNm:meta.width*meta.pixel_x_nm,legend,blend,hex:overlap&&view.startsWith('hex'),name:meta.name}};
 }
-async function renderMapPng(choice=MapPngExport.settings()){
+function mapFftSource(){
+ const key=meta&&!isDiffraction()?JSON.stringify([fileId,meta.sha256_pixels,meta.width,meta.height,meta.pixel_x_nm,meta.pixel_y_nm]):'';
+ const ready=Boolean(key&&result&&fftRaw&&!busy&&!pending&&!spectrumLoading&&result.image_kind!=='diffraction');
+ const source=fileId,dimensions=meta?{width:meta.width,height:meta.height}:null,values=key?structuredClone(settings()):null;
+ const pointsFor=r=>(r.polygon?r.polygon.map(([x,y])=>[r.x+x,r.y+y]):[[r.x,r.y],[r.x+r.w,r.y],[r.x+r.w,r.y+r.h],[r.x,r.y+r.h]]).map(([x,y])=>[x/dimensions.width,y/dimensions.height]);
+ const captureRegion=async(r,signal,savedSettings=values,{previewOnly=false,display=MapFftDisplay.defaults(),bindings}={})=>{
+  const data=await api(previewOnly?'spectrum-preview':'analyze',{file_id:source,roi:r,settings:savedSettings},signal);
+  return {...await MapFftDisplay.capture(data,bindings?MapExportState.restoreDisplay(data,display,bindings):structuredClone(display),!previewOnly),points:pointsFor(data.roi),roi:structuredClone(data.roi),settings:structuredClone(data.settings),extent:[...data.spectrum.extent]};
+ };
+ const saved=key?regionProject.regions.filter(r=>r.source.id===fileId&&['sha256_pixels','width','height','pixel_x_nm','pixel_y_nm'].every(k=>r.source[k]===meta[k])).map(r=>({id:r.id,name:r.name})):[];
+ return {key,ready,dimensions,roi:key?structuredClone(roi):null,settings:values,display:MapFftDisplay.defaults(),phasePresets:enabledPhases.map(phase=>({name:phaseLabel(phase),colour:phaseColors[phase]})),saved,refreshSaved:async()=>{regionProject=await api('regions');renderSavedRegions()},captureRegion:key?captureRegion:null,save:async item=>{
+  if(key!==mapFftSource().key)throw new Error('The source image changed.');
+  const previous=item.savedId?regionProject.regions.find(r=>r.id===item.savedId):null;
+  if(item.savedId&&!previous)throw new Error('This saved selection was removed. Add it as a new selection.');
+  const response=await api('regions/save',{file_id:source,source_hash:meta.sha256_pixels,id:item.savedId||null,revision:regionProject.revision,name:item.name,roi:item.roi,settings:item.settings,tags:previous?.tags||[],notes:previous?.notes||''});
+  regionProject=response.project;renderSavedRegions();
+  if(selectedRegionId===response.region.id)$('region-name').value=response.region.name;
+  return {...item,savedId:response.region.id,name:response.region.name,roi:response.region.roi,settings:response.region.settings};
+ },captureSaved:async(id,signal)=>{
+  const saved=await api('regions/open',{id},signal);
+  if(saved.source.id!==source||saved.source.sha256_pixels!==JSON.parse(key)[1])throw new Error('The saved selection belongs to a different image.');
+  return {...await captureRegion(saved.roi,signal,saved.settings),savedId:saved.id,name:saved.name};
+ },capture:async()=>{
+  if(!ready)throw new Error('Wait for the current FFT to finish.');
+  // Capture the accepted numerical result and independent display preferences
+  // before decoding; later main-view changes cannot relabel this inset.
+  const data=structuredClone(result),r=data.roi,display=MapFftDisplay.defaults(true);
+  const saved=regionProject.regions.find(entry=>entry.id===selectedRegionId&&JSON.stringify(entry.roi)===JSON.stringify(r)&&JSON.stringify(entry.settings)===JSON.stringify(data.settings));
+  return {...await MapFftDisplay.capture(data,display),points:pointsFor(r),extent:[...data.spectrum.extent],roi:r,settings:data.settings,savedId:saved?.id,name:saved?.name};
+ }};
+}
+async function renderMapPng(choice=MapPngExport.settings(),includeInsets=true){
  const snapshot=mapSnapshot(choice);
+ const insets=includeInsets?await MapFftInsets.ensure(mapFftSource()):[];
  const response=await fetch(snapshot.source.getAttribute('href'));if(!response.ok)throw new Error('Source preview unavailable.');
  snapshot.source.setAttribute('href',await blobDataURL(await response.blob()));
  const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(snapshot.svg));await image.decode();
  const canvas=MapPngExport.compose({...snapshot.composition,map:image,choice:snapshot.choice});
- return {url:canvas.toDataURL('image/png'),file_id:snapshot.file_id};
+ MapFftInsets.composite(canvas,insets,canvas.imageBounds);
+ return {url:canvas.toDataURL('image/png'),file_id:snapshot.file_id,imageBounds:canvas.imageBounds};
 }
 function renderMapPlaceholder(choice=MapPngExport.settings()){
  if(!meta||isDiffraction())throw new Error('Select a real-space image to preview its export settings.');
  return MapPngExport.placeholder({source:$('source-image').getAttribute('href'),width:meta.width,height:meta.height,fieldNm:meta.width*meta.pixel_x_nm,name:meta.name,hex:$('map-display').value==='hex',file_id:fileId,choice});
 }
-MapPngExport.register('main',{ready:()=>!$('export-map').disabled,key:()=>[fileId,meta?.sha256_pixels,grid?.id,grid?.state,grid?.processed,selectedMapView(),$('grid-opacity').value].join('|'),render:renderMapPng,placeholder:renderMapPlaceholder,intensity:()=>$('grid-opacity')});
+MapPngExport.register('main',{ready:()=>!$('export-map').disabled,key:()=>[fileId,meta?.sha256_pixels,grid?.id,grid?.state,grid?.processed,selectedMapView(),$('grid-opacity').value].join('|'),render:choice=>renderMapPng(choice,false),placeholder:renderMapPlaceholder,intensity:()=>$('grid-opacity'),fft:mapFftSource});
 async function exportMap(buttonId='export-map'){
  if($(buttonId).disabled)return;
  mapExportBusy=true;syncSpectrumExportControls();beginExport(buttonId,'Exporting map PNG…');
@@ -3952,27 +4032,28 @@ function vectorLabelPosition(x,y,w,h,occupied,anchors){
  }
  occupied.push(chosen);return chosen;
 }
-function drawReflectionVectors(qp){
- const mode=$('reflection-vectors').value,abc=mode.startsWith('fitted_'),choice=mode.slice(7),info=$('vector-info').value;
+function drawReflectionVectors(qp,view=null){
+ const control=view?.control||$,data=view?.data||result,target=view?.overlay||control('fft-overlay');
+ const mode=control('reflection-vectors').value,abc=mode.startsWith('fitted_'),choice=mode.slice(7),info=control('vector-info').value;
  if(mode==='off')return;
- const models=overlayModels(result,choice,{vectors:true}),occupied=[],groups=[];
+ const models=overlayModels(data,choice,{vectors:true,phases:view?.phases}),occupied=[],groups=[];
  for(const model of models){
   const vectors=(abc?fittedReferenceVectors(model):matchedReflectionVectors(model)).map((v,i)=>({...v,name:abc?v.name:`P${i+1}`}));
-  if(vectors.length)groups.push({phase:model.phase,model,vectors,style:vectorFitStyle(model)});
+  if(vectors.length)groups.push({phase:model.phase,model,vectors,style:vectorFitStyle(model,view)});
  }
  // Keep full measurements together below the zone/angle summary. Equal-length
  // fitted vectors share a letter and therefore a single measurement row.
  const panels=(info==='summary'||info==='full'?groups:[]).map(({phase,model,vectors,style})=>{
-  const lines=[[style.name+' '+zoneLabel(model)+(info==='full'?vectorCellSummary(model):''),10,12,style.color]];
+  const lines=[[style.name+' '+zoneLabel(model,control('hcp-notation').value)+(info==='full'?vectorCellSummary(model):''),10,12,style.color]];
   let baseline=26;
   if(abc){lines.push([fittedVectorSummary(vectors),9,baseline,'#dce6ef']);baseline+=13}
   const seen=new Set();
   if(info==='full')for(const {g,hkl,sign,name}of vectors){
    if(seen.has(name))continue;seen.add(name);
-   const prefix=abc?name:`${phaseLabel(phase)} ${planeLabel(model,hkl,sign)}`;
+   const prefix=abc?name:`${phaseLabel(phase,data.settings?.material)} ${planeLabel(model,hkl,sign,control('hcp-notation').value)}`;
    lines.push([`${prefix} · g ${g.toFixed(3)} ${reciprocalUnit()}${model.coordinate_units==='relative'?'':` · d ${(1/g).toFixed(4)} nm`}`,9,baseline,'#edf5fc']);baseline+=13;
   }
-  const panel=addVectorLabel($('fft-overlay'),{'data-vector-key':phase},lines,baseline-7,.92);
+  const panel=addVectorLabel(target,{'data-vector-key':phase},lines,baseline-7,.92);
   panel.group.append(el('title',{},'Distances and cell dimensions from the fitted lattice. Full details show cell parameters once in the header; unconstrained axes are not measurements.'));
   return panel;
  });
@@ -3982,15 +4063,15 @@ function drawReflectionVectors(qp){
   occupied.push({x:5,y:top,w:panel.w,h:panel.h});top+=panel.h+4;
  }
  const points=[[0,0],...groups.flatMap(entry=>entry.vectors.map(v=>v.q)),
-  ...(result.spectrum?.peaks||[]).flatMap(p=>p.observed_spots||[[p.qx,p.qy],[-p.qx,-p.qy]])];
+  ...(data.spectrum?.peaks||[]).flatMap(p=>p.observed_spots||[[p.qx,p.qy],[-p.qx,-p.qy]])];
  const anchors=points.map(q=>{const [x,y]=qp(...q);return {x:x-8,y:y-8,w:16,h:16}});
  for(const {phase,model,vectors,style}of groups){
   for(const {q,g,sign,hkl,name}of vectors){
    const [ox,oy]=qp(0,0),[x,y]=qp(...q),dx=x-ox,dy=y-oy,length=Math.hypot(dx,dy),ux=dx/length,uy=dy/length,color=style.color;
-   const group=el('g',{'data-reflection-vector':phase,'data-vector-name':style.name+' '+zoneLabel(model),'data-vector-colour':color,'data-legend-color-target':style.colorTarget});
+   const group=el('g',{'data-reflection-vector':phase,'data-vector-name':style.name+' '+zoneLabel(model,control('hcp-notation').value),'data-vector-colour':color,'data-legend-color-target':style.colorTarget});
    const line=el('path',{d:`M${ox} ${oy}L${x} ${y}M${x-7*ux+3*uy} ${y-7*uy-3*ux}L${x} ${y}L${x-7*ux-3*uy} ${y-7*uy+3*ux}`,stroke:color,'stroke-width':1.2,fill:'none'});
-   if(!model.valid)line.setAttribute('stroke-dasharray','4 3');group.append(line);$('fft-overlay').append(group);
-   const identifier=abc?(groups.length===1?name:`${style.name} ${name}`):`${style.name} ${planeLabel(model,hkl,sign)}`;
+   if(!model.valid)line.setAttribute('stroke-dasharray','4 3');group.append(line);target.append(group);
+   const identifier=abc?(groups.length===1?name:`${style.name} ${name}`):`${style.name} ${planeLabel(model,hkl,sign,control('hcp-notation').value)}`;
    const label=addVectorLabel(group,{'data-vector-label':phase},[[identifier,9.5,11,color]],16,.88);
    const {x:lx,y:ly}=vectorLabelPosition(x,y,label.w,label.h,occupied,anchors);
    label.group.setAttribute('transform',`translate(${lx} ${ly})`);
@@ -3999,7 +4080,7 @@ function drawReflectionVectors(qp){
     const lead=el('path',{d:`M${x+8*(edgeX-x)/distance} ${y+8*(edgeY-y)/distance}L${edgeX} ${edgeY}`,stroke:color,'stroke-width':.7,'stroke-dasharray':'2 2',opacity:.7,fill:'none','data-vector-leader':phase});
     group.insertBefore(lead,label.group);
    }
-   group.append(el('title',{},`${style.name} ${zoneLabel(model)} · ${abc?name+': ':''}${planeLabel(model,hkl,sign)} · g ${g.toFixed(3)} ${reciprocalUnit()}${model.coordinate_units==='relative'?'':` · d ${(1/g).toFixed(4)} nm`}. Fitted lattice.${abc?' Letters run from longest to shortest reciprocal length; equal lengths share a letter.':''} These are not real-space unit-cell edges.`));
+   group.append(el('title',{},`${style.name} ${zoneLabel(model,control('hcp-notation').value)} · ${abc?name+': ':''}${planeLabel(model,hkl,sign,control('hcp-notation').value)} · g ${g.toFixed(3)} ${reciprocalUnit()}${model.coordinate_units==='relative'?'':` · d ${(1/g).toFixed(4)} nm`}. Fitted lattice.${abc?' Letters run from longest to shortest reciprocal length; equal lengths share a letter.':''} These are not real-space unit-cell edges.`));
   }
  }
 }

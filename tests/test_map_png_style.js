@@ -59,6 +59,10 @@ for(const corner of ['top-left','top-right','bottom-left','bottom-right']){
 const hidden=exporter.compose({map,name:'private sample',legend,blend,fieldNm:100,choice:{mode:'paper',legend:false,scale_bar:false}});
 assert.equal(hidden.log.filter(r=>r.kind==='text').length,0,'Both overlays can be hidden');
 const named=exporter.compose({map,name:'chosen label',choice:{mode:'paper',show_name:true,legend:false,scale_bar:false}});assert.ok(named.log.some(r=>r.text==='chosen label'));
+assert.deepEqual(JSON.parse(JSON.stringify(named.imageBounds)),{x:0,y:named.height-map.height,width:1800,height:900},'Inset coordinates exclude the optional sample-name heading');
+const scaled=exporter.compose({map,width:4000,height:2000,name:'sample heading',choice:{mode:'paper',show_name:true,legend:false,scale_bar:false}});
+assert.equal(scaled.width,3200);assert.equal(scaled.imageBounds.width,3200);near(scaled.imageBounds.y+scaled.imageBounds.height,scaled.height);
+near(scaled.imageBounds.height/scaled.height,2000/(2000+Math.ceil(64*4000/1800*1.25+64*4000/1800)));
 const triangle=exporter.compose({map,blend:[...blend,{text:'FCC',colour:'#0000ff'}],hex:true,choice:{mode:'paper'}});
 assert.equal(triangle.log.filter(r=>r.kind==='path'&&r.path.length===6).length,3);assert.ok(triangle.log.some(r=>r.text==='FCC'));
 const [triImage,triShade]=[triangle.log.filter(r=>r.kind==='image').at(-1).args.slice(1),triangle.log.find(r=>r.kind==='path'&&r.path[0]?.rounded).path[0].rounded];

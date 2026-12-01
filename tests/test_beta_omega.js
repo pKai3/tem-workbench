@@ -258,3 +258,16 @@ $('peak-marker').value='off';$('bcc-marker').value='off';context.drawComponentFi
 $('show-spectrum-overlays').getAttribute=()=> 'false';$('peak-marker').value='circle';context.drawComponentFitOverlay(popup,detail,new Set([0]));assert.equal(popup.children.length,0);
 assert.equal(JSON.stringify(detail),beforeDetail,'Display changes leave fitting data intact');
 console.log('Component overlays reuse main shapes, numbering, animation, shared variants and master visibility.');
+
+// An export view owns controls, colours, visibility and its SVG destination.
+const exportControls={'overlay':{value:'custom'},'bcc-marker':{value:'triangle'},'omega-marker':{value:'circle'},'peak-marker':{value:'off'},'show-peak-numbers':{checked:false},'show-forbidden':{checked:false},'double-diffraction-marker':{value:'off'},'omega-color-by':{value:'phase'},'hcp-notation':{value:'3'}};
+const exportView={overlay:context.el('g'),control:id=>exportControls[id],chosenFits:new Set(['linked-beta']),hiddenLinked:new Set(),phases:['BCC','OMEGA'],colours:{BCC:'#112233',OMEGA:'#445566'},variantColours:{},fitColours:{}};
+const mainBefore=JSON.stringify(host.children),dataBefore=JSON.stringify(model);
+context.drawBetaOmega(model,qp,exportView);
+assert.equal(predictions(exportView.overlay.children,'BCC').length,2);
+assert.equal(predictions(exportView.overlay.children,'OMEGA').length,0,'Inset candidate visibility is independent');
+assert.ok(predictions(exportView.overlay.children,'BCC').every(n=>n.attrs.stroke==='#112233'&&n.attrs['data-marker-shape']==='triangle'));
+assert.equal(JSON.stringify(host.children),mainBefore,'Inset drawing does not touch the main SVG');assert.equal(JSON.stringify(model),dataBefore);
+const exportStyle=context.independentFitStyle(bccFits[0],{models:bccFits},exportView);
+assert.equal(exportStyle.color,'#112233','Independent fitted overlays use the inset phase colours');
+console.log('Export overlay isolation: own candidate choices, shapes, colours and destination; unchanged main display/data.');

@@ -6,8 +6,8 @@ function betaOmegaComponents(model){
  return [...(model?.components||[])].sort((a,b)=>(a.id==='beta'?-1:b.id==='beta'?1:0)||Number(b.active)-Number(a.active)||a.id.localeCompare(b.id));
 }
 function omegaVariantLabel(number){return 'ω'+String(number).replace(/\d/g,digit=>'₀₁₂₃₄₅₆₇₈₉'[Number(digit)])}
-function betaOmegaLabel(id,model){
- if(id==='beta')return phaseLabel('BCC')+' parent';
+function betaOmegaLabel(id,model,material){
+ if(id==='beta')return phaseLabel('BCC',material)+' parent';
  const variants=betaOmegaComponents(model).filter(c=>c.active&&c.id!=='beta'),index=variants.findIndex(c=>c.id===id);
  return index>=0?omegaVariantLabel(index+1):/^omega/.test(id)?`ω · ID ${id}`:id;
 }
@@ -25,13 +25,15 @@ function betaOmegaCombinedLabel(model){
 function betaOmegaIdentity(component,model){
  return `${betaOmegaLabel(component.id,model)} · orientation ID ${component.id}`+(component.c_axis_beta?` · ω c-axis ∥ ${phaseLabel('BCC')} ${indexLabel(component.c_axis_beta)}`:' · fitted BCC parent; angle is its fitted in-plane rotation')+'. Display numbers are local to this solution; hiding a component does not renumber it. Related variants inherit the parent fit through the orientation relationship; their stored parent angle is not an independent variant rotation.';
 }
-function betaOmegaComponentHidden(id){
- if($('overlay').value==='passing')return false;
- return $('overlay').value==='custom'?!chosenFits.has('linked-'+id):betaOmegaHidden.has(id);
+function betaOmegaComponentHidden(id,view=null){
+ const control=view?.control||$;
+ if(control('overlay').value==='passing')return false;
+ return control('overlay').value==='custom'?!(view?.chosenFits||chosenFits).has('linked-'+id):(view?.hiddenLinked||betaOmegaHidden).has(id);
 }
-function betaOmegaOverlayActive(data){
- const mode=$('overlay').value;
- return Boolean(data?.beta_omega&&(mode==='related'||(mode==='passing'&&enabledPhases.includes('BCC')&&enabledPhases.includes('OMEGA')&&data.beta_omega.fit?.valid)||(['winner','winner_any'].includes(mode)&&data.beta_omega.selected&&(mode==='winner_any'||data.beta_omega.fit?.valid))||(mode==='custom'&&data.beta_omega.components.some(c=>c.active&&!betaOmegaComponentHidden(c.id)))));
+function betaOmegaOverlayActive(data,view=null){
+ const control=view?.control||$;
+ const mode=control('overlay').value;
+ return Boolean(data?.beta_omega&&(mode==='related'||(mode==='passing'&&(view?.phases||enabledPhases).includes('BCC')&&(view?.phases||enabledPhases).includes('OMEGA')&&data.beta_omega.fit?.valid)||(['winner','winner_any'].includes(mode)&&data.beta_omega.selected&&(mode==='winner_any'||data.beta_omega.fit?.valid))||(mode==='custom'&&data.beta_omega.components.some(c=>c.active&&!betaOmegaComponentHidden(c.id,view)))));
 }
 function refreshBetaOmegaDisplay(){
  if(!result)return;
@@ -60,12 +62,14 @@ function appendBetaOmegaFitCells(row,model,component=null,data=result){
   row.append(cell);
  }
 }
-function betaOmegaColorTarget(component){
- return component.id==='beta'?'phase:BCC':$('omega-color-by').value==='phase'?'phase:OMEGA':'variant:'+component.id;
+function betaOmegaColorTarget(component,view=null){
+ const control=view?.control||$;
+ return component.id==='beta'?'phase:BCC':control('omega-color-by').value==='phase'?'phase:OMEGA':'variant:'+component.id;
 }
-function betaOmegaComponentColor(component,model){
- if(component.id==='beta')return phaseColors.BCC;
- return $('omega-color-by').value==='phase'?phaseColors.OMEGA:omegaVariantColors[component.id]||phaseColors.OMEGA;
+function betaOmegaComponentColor(component,model,view=null){
+ const control=view?.control||$,colours=view?.colours||phaseColors;
+ if(component.id==='beta')return colours.BCC;
+ return control('omega-color-by').value==='phase'?colours.OMEGA:(view?.variantColours||omegaVariantColors)[component.id]||colours.OMEGA;
 }
 // Split the chosen outline into equal-length coloured sections. Paths are
 // self-contained so preview clones and exports need no clip-path IDs.
@@ -170,12 +174,13 @@ function renderBetaOmega(data){
  }
 }
 const betaOmegaHidden=new Set();
-function drawBetaOmega(data,qp){
- const model=data.beta_omega;if(!betaOmegaOverlayActive(data))return;
+function drawBetaOmega(data,qp,view=null){
+ const control=view?.control||$,target=view?.overlay||$('fft-overlay');
+ const model=data.beta_omega;if(!betaOmegaOverlayActive(data,view))return;
  const positions=new Map();
  for(const component of [...model.components].sort((a,b)=>a.id.localeCompare(b.id))){
-  if(!component.active||betaOmegaComponentHidden(component.id))continue;
-  const phase=component.id==='beta'?'BCC':'OMEGA',shapeMode=$(phase.toLowerCase()+'-marker').value,color=betaOmegaComponentColor(component,model);
+  if(!component.active||betaOmegaComponentHidden(component.id,view))continue;
+  const phase=component.id==='beta'?'BCC':'OMEGA',shapeMode=control(phase.toLowerCase()+'-marker').value,color=betaOmegaComponentColor(component,model,view);
   if(shapeMode==='off')continue;
   for(const node of component.predicted_nodes)for(const sign of [1,-1]){
    const q=node.q.map(v=>v*sign),[x,y]=qp(...q);if(x<0||x>420||y<0||y>420)continue;
@@ -184,24 +189,24 @@ function drawBetaOmega(data,qp){
    if(!positions.has(key))positions.set(key,{x,y,entries:[]});
    const entries=positions.get(key).entries;
    if(entries.some(e=>e.attrs['data-beta-omega-component']===component.id))continue;
-   entries.push({shapeMode,attrs:{stroke:color,'stroke-width':1.5,'stroke-dasharray':matched?'':'1 3','data-marker-kind':'prediction','data-marker-phase':phase,'data-marker-shape':shapeMode,'data-beta-omega-component':component.id,'data-parent-linked':'true','data-legend-label':betaOmegaLabel(component.id,model),'data-legend-color-target':betaOmegaColorTarget(component)},title:`${betaOmegaLabel(component.id,model)} ${planeLabel({phase},node.hkl,sign)} · ${matched?'assigned or shared observation':'prediction without assigned observation'}`});
+   entries.push({shapeMode,attrs:{stroke:color,'stroke-width':1.5,'stroke-dasharray':matched?'':'1 3','data-marker-kind':'prediction','data-marker-phase':phase,'data-marker-shape':shapeMode,'data-beta-omega-component':component.id,'data-parent-linked':'true','data-legend-label':betaOmegaLabel(component.id,model,data.settings?.material),'data-legend-color-target':betaOmegaColorTarget(component,view)},title:`${betaOmegaLabel(component.id,model,data.settings?.material)} ${planeLabel({phase},node.hkl,sign,control('hcp-notation').value)} · ${matched?'assigned or shared observation':'prediction without assigned observation'}`});
   }
  }
  for(const {x,y,entries} of positions.values()){
   if(entries.length>1){
    const shared=sharedPredictionSymbols(x,y,entries);
-   shared.append(el('title',{},'Shared prediction: '+entries.map(e=>e.attrs['data-legend-label']).join(' / ')));$('fft-overlay').append(shared);
+   shared.append(el('title',{},'Shared prediction: '+entries.map(e=>e.attrs['data-legend-label']).join(' / ')));target.append(shared);
   }else{
    const entry=entries[0],shape=markerShape(x,y,entry.shapeMode,entry.attrs,8);
-   shape.append(el('title',{},entry.title));$('fft-overlay').append(shape);
+   shape.append(el('title',{},entry.title));target.append(shape);
   }
  }
  for(const assignment of model.assignments){
   const diagnostic=assignment.geometry_diagnostic,owners=diagnostic?.compatible_components||assignment.compatible_components,shared=owners.length>1;
   const dd=doubleDiffractionHit(model.double_diffraction,assignment);
   const peak=data.spectrum?.peaks.find(p=>p.profile_id===assignment.profile_id);
-  const showDD=dd&&$('double-diffraction-marker').value!=='off'&&dd.paths.some(p=>p.steps.every(s=>!betaOmegaComponentHidden(s.component)));
-  const showAbsence=diagnostic&&!showDD&&$('show-forbidden').checked&&owners.some(id=>!betaOmegaComponentHidden(id)),measuredMode=$('peak-marker').value;
+  const showDD=dd&&control('double-diffraction-marker').value!=='off'&&dd.paths.some(p=>p.steps.every(s=>!betaOmegaComponentHidden(s.component,view)));
+  const showAbsence=diagnostic&&!showDD&&control('show-forbidden').checked&&owners.some(id=>!betaOmegaComponentHidden(id,view)),measuredMode=control('peak-marker').value;
   if(measuredMode==='off'&&!showAbsence)continue;
   // FFT profiles represent both conjugate positions; direct diffraction keeps
   // only observed spots. Older linked exports may store just one FFT side.
@@ -211,14 +216,14 @@ function drawBetaOmega(data,qp){
   for(const q of observations){
    const [x,y]=qp(...q);if(x<0||x>420||y<0||y>420)continue;
    const manual=(peak?.manual_observed_spots||[]).some(p=>Math.hypot(p[0]-q[0],p[1]-q[1])<1e-8),color=manual?'#ff8ac3':'#ffffff';
-   const description=`Profile ${assignment.profile_id}: ${dd?'candidate double diffraction · '+doubleDiffractionPathLabel(dd.paths[0],model):diagnostic?'nominally absent '+owners.map(id=>betaOmegaLabel(id,model)).join(' / ')+' reflection; geometry only':shared?'shared '+owners.map(id=>betaOmegaLabel(id,model)).join(' / '):betaOmegaLabel(assignment.component,model)}`;
+   const description=`Profile ${assignment.profile_id}: ${dd?'candidate double diffraction · '+doubleDiffractionPathLabel(dd.paths[0],model):diagnostic?'nominally absent '+owners.map(id=>betaOmegaLabel(id,model,data.settings?.material)).join(' / ')+' reflection; geometry only':shared?'shared '+owners.map(id=>betaOmegaLabel(id,model,data.settings?.material)).join(' / '):betaOmegaLabel(assignment.component,model,data.settings?.material)}`;
    const mark=peakMarker(x,y,measuredMode,{fill:'none',stroke:color,'stroke-width':1,'data-beta-omega-assignment':assignment.profile_id,'data-measured-profile':assignment.profile_id,'data-manual-peak':manual?'true':'false'});
-   if(mark){mark.append(el('title',{},description));$('fft-overlay').append(mark)}
+   if(mark){mark.append(el('title',{},description));target.append(mark)}
    if(showAbsence){
     const absence=el('circle',{cx:x,cy:y,r:5,fill:'none',stroke:'#ffab72','stroke-dasharray':'2 1','data-beta-omega-absence':assignment.profile_id,'data-marker-kind':'assignment','data-legend-label':'ω geometry · nominal absence','data-marker-shape':'circle'});
-    absence.append(el('title',{},description));$('fft-overlay').append(absence);
+    absence.append(el('title',{},description));target.append(absence);
    }
-   const label=peakNumberLabel(x,y,assignment.profile_id,1,{fill:showAbsence?'#ffab72':color});if(label)$('fft-overlay').append(label);
+   const label=peakNumberLabel(x,y,assignment.profile_id,1,{fill:showAbsence?'#ffab72':color},view);if(label)target.append(label);
   }
  }
 }

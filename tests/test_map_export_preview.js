@@ -12,7 +12,7 @@ const provider={ready:()=>state.ready,
  placeholder:async choice=>{state.calls.push('placeholder');return {url:'placeholder',file_id:'current-image'}},
  render:async choice=>{state.calls.push('map');return {url:'computed-map',file_id:'current-image'}}};
 const dialog={open:true,querySelector:key=>nodes[key]};
-const context=vm.createContext({Image,Event:class{constructor(type,options){this.type=type;Object.assign(this,options)}},dialog,providers:new Map([['main',provider]]),activeSource:'main',revision:0,preview:null,timer:null,saving:false,
+const context=vm.createContext({Image,Event:class{constructor(type,options){this.type=type;Object.assign(this,options)}},dialog,providers:new Map([['main',provider]]),activeSource:'main',fftEditor:null,revision:0,preview:null,timer:null,saving:false,
  settings:()=>({mode:'paper'}),setTimeout:callback=>state.scheduled.push(callback),clearTimeout:()=>{state.scheduled=[]},
  compose:args=>{state.composed=args;return {toDataURL:()=> 'placeholder-png'}}});
 vm.runInContext(source.slice(source.indexOf(' async function placeholder('),source.indexOf(' function syncControls()'))+

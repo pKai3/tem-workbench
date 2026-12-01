@@ -122,6 +122,42 @@ async function main(){
   assert.equal(changed.context.grid,null);assert.equal(changed.context.restored,undefined);
   assert.equal(changed.$('cancel-grid').disabled,false);assert.match(changed.$('grid-status').textContent,/map hidden/);
  }
- console.log('Grid refresh recovery, completion, cancellation, source isolation and reconnect retries passed');
+ // Durable maps restore lazily for the image, without sending a grid request.
+ const diskJob={...job('complete'),persistence:{state:'saved',restored:true}};
+ const disk=setup(null);disk.context.config.saved_maps=true;
+ Object.assign(disk.context,{meta:{...image},fileId:image.id});
+ disk.context.api=async path=>{disk.calls.push({path});return {job:diskJob}};
+ await disk.run('restoreLastMap()');
+ assert.equal(disk.context.grid.id,diskJob.id);assert.equal(disk.context.restored.g_min,3.1);
+ assert.match(disk.$('grid-status').textContent,/Restored saved map/);
+ assert.match(disk.calls[0].path,/^maps\/latest\?file_id=running-image&viewer=.+&request=0$/);
+ assert.equal(disk.$('retry-map-save').hidden,true);
+ disk.context.grid={...diskJob,persistence:{state:'error',error:'Disk full'}};
+ disk.run('gridStatus()');assert.match(disk.$('grid-status').textContent,/Map not saved: Disk full/);
+ assert.equal(disk.$('retry-map-save').hidden,false);
+ disk.context.api=async(path,body)=>{disk.calls.push({path,body});return diskJob};
+ await disk.$('retry-map-save').onclick();assert.equal(disk.calls.at(-1).path,'maps/retry');
+ assert.equal(disk.$('retry-map-save').hidden,true);
+ disk.$('clear-grid').onclick();assert.equal(disk.calls.at(-1).path,'maps/forget');
+ assert.equal(disk.calls.at(-1).body.file_id,image.id);
+
+ const diskFail=setup(null);diskFail.context.config.saved_maps=true;
+ Object.assign(diskFail.context,{meta:{...image},fileId:image.id});
+ diskFail.context.api=async()=>{throw new Error('Saved map unreadable')};
+ await diskFail.run('restoreLastMap()');assert.equal(diskFail.context.grid,null);
+ assert.equal(diskFail.$('retry-map-save').textContent,'Retry restore');
+ diskFail.context.api=async()=>({job:diskJob});await diskFail.$('retry-map-save').onclick();
+ assert.equal(diskFail.context.grid.id,diskJob.id);
+ for(const action of ['switch','clear','run']){
+  const staleDisk=setup(null);staleDisk.context.config.saved_maps=true;
+  Object.assign(staleDisk.context,{meta:{...image},fileId:image.id});let resolve;
+  staleDisk.context.api=path=>path.startsWith('maps/latest')?new Promise(r=>resolve=r):Promise.resolve({});
+  const restoring=staleDisk.run('restoreLastMap()');
+  if(action==='switch'){staleDisk.context.sourceRequest++;staleDisk.context.fileId='new-image'}
+  else if(action==='clear')staleDisk.$('clear-grid').onclick();
+  else staleDisk.context.gridStarting=true;
+  resolve({job:diskJob});await restoring;assert.equal(staleDisk.context.grid,null);
+ }
+ console.log('Grid refresh and disk recovery, save retry, clearing, source isolation and stale replies passed');
 }
 main().catch(error=>{console.error(error);process.exitCode=1});

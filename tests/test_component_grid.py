@@ -18,6 +18,7 @@ from tem_workbench.mapping.batch_grids import BatchGrids
 from tem_workbench.components import component_grid
 from tem_workbench.components import component_maps
 from tem_workbench.components import shared_spectra
+from tem_workbench.storage.map_results import LatestMaps
 from test_pca_combinations import split_pattern
 from test_shared_spectra import INFO, SETTINGS
 
@@ -120,7 +121,7 @@ class ComponentGridTests(unittest.TestCase):
         latest['phase_support']['windows'].append(dict(candidates=[dict(model=1,score=.5,valid=True)]))
         job=dict(component=True,processed=2)
         app=SimpleNamespace(job_lock=threading.RLock(),jobs={'job':job},status=lambda _:job,
-                            pca=SimpleNamespace(inspectable=lambda _:latest))
+                            pca=SimpleNamespace(inspectable=lambda _:latest),persist_grid=lambda _:None)
         with patch.object(app.pca,'inspectable',side_effect=[first,latest]), \
              patch.object(component_grid,'regions',side_effect=lambda r,ids:[list(ids) for _ in r['phase_support']['windows']]), \
              patch.object(component_grid,'hypothesis_summary',return_value={}), \
@@ -129,6 +130,29 @@ class ComponentGridTests(unittest.TestCase):
         self.assertEqual(status['component_pool']['models'],[0,1])
         self.assertEqual(status['_component_models'],[0,1])
         self.assertEqual(status['regions'],[[0,1],[0,1]])
+
+    def test_saved_component_map_restores_all_checks_without_decomposition(self):
+        self.app.latest_maps = LatestMaps(self.folder / '.tem-paths.json')
+        with patch.object(shared_spectra, 'compute', self.compute):
+            started = self.app.grid(self.app.engine.load('a'), self.settings, 2, False, 1, workers=1,
+                                    overlap=self.overlap, component=self.component)
+            self.app.grid_thread.join(20)
+        before = self.app.status(started['id'], full=True)
+        self.assertEqual(before['persistence']['state'], 'saved')
+        retained = copy.deepcopy(self.app.pca.result['phase_support'])
+        self.app.jobs = {}
+        self.app.pca = shared_spectra.SharedSpectra()
+        with patch.object(shared_spectra, 'compute', side_effect=AssertionError('No rerun')):
+            restored = self.app.restore_grid(before['source'])
+            self.assertTrue(restored['persistence']['restored'])
+            self.assertEqual(restored['aggregation'], before['aggregation'])
+            self.assertEqual(self.app.status(restored['id'], full=True)['regions'], before['regions'])
+            ids = [retained['models'][0]['id']]
+            selected = component_grid.select_pool(self.app, restored['id'], ids)
+            self.assertEqual(selected['component_pool']['models'], ids)
+            disk = self.app.latest_maps.load(before['source'])
+            self.assertEqual(disk['component_pool']['models'], ids)
+            self.assertEqual(disk['_component_map']['phase_support'], retained)
 
     def test_existing_batch_exports_multiple_map_products_and_numeric_results(self):
         original=self.app.pca

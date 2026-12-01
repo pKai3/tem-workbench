@@ -106,7 +106,9 @@ def regions(result, model_ids=None):
 
 def select_pool(app, job_id, model_ids, selection="manual", sort="coverage"):
     """Change the displayed hypothesis pool, preserving all retained checks."""
-    result = app.pca.inspectable(job_id)
+    with app.job_lock:
+        retained = (app.jobs.get(job_id) or {}).get('_component_map')
+    result = retained if retained is not None else app.pca.inspectable(job_id)
     maps = result.get('phase_support') or {}
     available = {m['id'] for m in maps.get('models', [])}
     if not isinstance(model_ids, list) or any(type(i) is not int or i not in available for i in model_ids):
@@ -143,6 +145,7 @@ def select_pool(app, job_id, model_ids, selection="manual", sort="coverage"):
         result = app.pca.inspectable(job_id)
     LOG.info('Component grid %s pool: %s, %s order; %s/%s hypotheses; ids=%s',
              job_id[:8],selection,sort,len(ids),len(available),ids)
+    app.persist_grid(job_id)
     return app.status(job_id)
 
 
@@ -219,6 +222,10 @@ def start(app, item, settings, workers, batch, engine, overlap, component):
                             # Only batch jobs retain a result reference until their
                             # numeric export. Interactive results belong to app.pca.
                             if batch and result is not None: job['_component_result'] = result
+                            if not batch and complete:
+                                job['_component_map'] = {k: result[k] for k in ('plan', 'phase_support')}
+                                job['persistence'] = dict(state='saving')
+                        app.persist_grid(job['id'])
                         break
                     manager.thread.join(.1)
             except Exception as exc:

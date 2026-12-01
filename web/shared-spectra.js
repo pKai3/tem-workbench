@@ -286,6 +286,12 @@ if(typeof document!=='undefined'){
    $('component-hypotheses').hidden=!linked||!maps;
    if(!linked){$('component-pool-status').hidden=true;componentPoolPending=null;syncMapLoading()}
    control.disabled=!linked||!maps;
+   if(!linked&&grid?.component&&grid.persistence?.restored){
+    const pool=grid.component_pool;
+    control.replaceChildren(new Option(`Saved (${pool?.models?.length||0} of ${pool?.available||0})`,'saved'));
+    $('component-pool-status').hidden=false;
+    $('component-pool-status').textContent='Saved map ready. Detailed component spectra require a new run.';
+   }
    if(!linked||!maps||pendingView)return;
    const source=$('pca-map-top');
    const ids=hypothesisOrder.filter(m=>selectedHypotheses.has(m.id)).map(m=>m.id).sort((a,b)=>a-b);
@@ -1166,25 +1172,28 @@ if(typeof document!=='undefined'){
   $('pca-map-rim').onchange=drawPhaseMap;
   $('nmf-map-opacity').oninput=drawPhaseMap;
   $('nmf-phase-map').onclick=selectMapWindow;$('nmf-phase-map').onkeydown=stepMapWindow;
-  function mapPng(choice=MapPngExport.settings()){
+  async function mapPng(choice=MapPngExport.settings(),includeInsets=true){
+   const insets=includeInsets?await MapFftInsets.ensure(mapFftSource()):[];
    const p=data.plan,[h,w]=p.image_shape,map=document.createElement('canvas');
    map.width=Math.round(1800*w/Math.max(w,h));map.height=Math.round(1800*h/Math.max(w,h));
    drawPhaseMap({canvas:map,selection:false});
    const metric=$('pca-map-metric').value,key=$('nmf-map-key'),items=metric==='raw'?[...key.querySelectorAll('[data-map-legend-entry]')]:[...key.children].filter(n=>n.style.color);
    const legend=MapPngExport.legendEntries(items);
    const blend=['strength','frequency'].includes(metric)&&$('pca-map-colour').value==='phase'?legend.map(e=>({...e,colour:phaseColors[e.text==='ω'?'OMEGA':e.text]||e.colour})):[];
-   return MapPngExport.compose({map,fieldNm:w*p.pixel_nm[0],legend,blend,hex:metric!=='raw'&&$('pca-map-display').value==='hex',name:$('pca-source').textContent.split(' · ')[0],choice}).toDataURL('image/png');
+   const canvas=MapPngExport.compose({map,fieldNm:w*p.pixel_nm[0],legend,blend,hex:metric!=='raw'&&$('pca-map-display').value==='hex',name:$('pca-source').textContent.split(' · ')[0],choice});
+   if(includeInsets)MapFftInsets.composite(canvas,insets,canvas.imageBounds);
+   return {url:canvas.toDataURL('image/png'),file_id:snapshot.file_id,imageBounds:canvas.imageBounds};
   }
   function mapPlaceholder(choice){
    if(!data?.plan||!snapshot?.file_id)return renderMapPlaceholder(choice);
    const p=data.plan,[height,width]=p.image_shape;
    return MapPngExport.placeholder({source:'/api/file-preview?id='+encodeURIComponent(snapshot.file_id),width,height,fieldNm:width*p.pixel_nm[0],name:$('pca-source').textContent.split(' · ')[0],hex:$('pca-map-display').value==='hex',file_id:snapshot.file_id,choice});
   }
-  MapPngExport.register('detail',{ready:()=>!$('pca-export-map').disabled,key:()=>[snapshot?.file_id,job?.id,job?.result_revision,$('pca-map-metric').value,$('pca-map-display').value].join('|'),render:choice=>({url:mapPng(choice),file_id:snapshot.file_id}),placeholder:mapPlaceholder,intensity:()=>$('nmf-map-opacity')});
+  MapPngExport.register('detail',{ready:()=>!$('pca-export-map').disabled,key:()=>[snapshot?.file_id,job?.id,job?.result_revision,$('pca-map-metric').value,$('pca-map-display').value].join('|'),render:choice=>mapPng(choice,false),placeholder:mapPlaceholder,intensity:()=>$('nmf-map-opacity'),fft:mapFftSource});
   $('pca-export-map').onclick=async()=>{
    if($('pca-export-map').disabled)return;
    exporting=true;controls();beginExport('pca-export-map','Exporting map PNG…');
-   try{if(MapPngExport.settings().background==='transparent'&&!config.map_export_styles)throw new Error('Restart TEM Workbench, then reload to save transparent maps.');const body={file_id:snapshot.file_id,image_kind:'real_space_map',format:'png',frames:[mapPng()]};const saved=await api('export-spectrum',body);finishExport('pca-export-map',saved.path)}
+   try{if(MapPngExport.settings().background==='transparent'&&!config.map_export_styles)throw new Error('Restart TEM Workbench, then reload to save transparent maps.');const body={file_id:snapshot.file_id,image_kind:'real_space_map',format:'png',frames:[(await mapPng()).url]};const saved=await api('export-spectrum',body);finishExport('pca-export-map',saved.path)}
    catch(error){finishExport('pca-export-map',null,'Map export failed: '+error.message)}
    finally{exporting=false;controls()}
   };

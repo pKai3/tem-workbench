@@ -32,6 +32,7 @@ outputs/
 
 /.tem-image-registry.json
 /tem-workbench.workspace.json
+/tem-workbench.maps/
 
 /.tem-repeat-regions.json
 /.tem-repeat-regions.cache/

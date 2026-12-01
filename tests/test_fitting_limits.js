@@ -199,7 +199,7 @@ console.log('FFT reset restores and remembers the 2.5–10 band without deleting
 vm.runInContext(source.slice(source.indexOf('async function openFile(){'),source.indexOf('\nfunction point(event)')),context);
 Object.assign(context,{
  config:{files:[{id:'override-fft'},{id:'plain-fft'},{id:'override-direct'},{id:'plain-direct'}]},
- sourceRequest:0,generation:0,rescoreRevision:0,rescoreTimer:null,jobId:null,preferredRegionNm:7,
+ MapFftInsets:{entries(){}},sourceRequest:0,generation:0,rescoreRevision:0,rescoreTimer:null,jobId:null,preferredRegionNm:7,
  hoverCache:new Map(),clearTimeout(){},document:{body:{classList:{remove(){}}},querySelector:()=>({hidden:false})},
  rememberDiffractionLocation(){},WorkbenchWorkspace:{bookmark:()=>({})},
  reconnectGridToImage(){},rememberGrid(){},lastImageKey:()=> 'last-image',isGridRunning:()=>false,reciprocalUnit:()=> 'nm⁻¹',renderFileList(){},

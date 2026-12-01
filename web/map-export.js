@@ -4,7 +4,7 @@ const MapPngExport=(()=>{
  const corners=['top-left','top-right','bottom-left','bottom-right'];
  const defaults={legend:true,legend_position:'bottom-left',legend_colour:'#ffffff',legend_shade:'#000000',legend_opacity:.72,scale_bar:true,scale_bar_position:'bottom-right',scale_bar_colour:'#ffffff',text_scale:1};
  let mode='standard',backgrounds={standard:'dark',paper:'white'},names={standard:true,paper:false},options={...defaults};
- const providers=new Map(),triangles=new Map();let dialog,activeSource='main',opener,timer,poll,revision=0,preview=null,saving=false,lastKey='';
+ const providers=new Map(),triangles=new Map();let dialog,fftEditor,activeSource='main',opener,timer,poll,revision=0,preview=null,saving=false,lastKey='';
  const validColour=value=>/^#[0-9a-f]{6}$/i.test(value);
  function normalize(choice={}){
   const c={...defaults,...choice};c.mode=c.mode==='paper'?'paper':'standard';c.background=themes[c.background]?c.background:c.mode==='paper'?'white':'dark';
@@ -17,7 +17,30 @@ const MapPngExport=(()=>{
  }
  const settings=()=>normalize({...options,mode,background:backgrounds[mode],show_name:names[mode]});
  const theme=(choice=settings())=>themes[choice.background]||themes.dark;
- const persist=()=>writePreference('tem-map-png-style',{mode,backgrounds:{...backgrounds},names:{...names},options:{...options}});
+ let imageKey='',restoringProfile=false,initialStyle=null,initialIntensity=12;
+ const styleState=()=>({mode,backgrounds:{...backgrounds},names:{...names},options:{...options}});
+ function applyStyle(saved){
+  mode=saved?.mode==='paper'?'paper':'standard';backgrounds={standard:'dark',paper:'white'};names={standard:true,paper:false};
+  for(const key of ['standard','paper']){if(themes[saved?.backgrounds?.[key]])backgrounds[key]=saved.backgrounds[key];if(typeof saved?.names?.[key]==='boolean')names[key]=saved.names[key]}
+  const restored=normalize(saved?.options||{});options=Object.fromEntries(Object.keys(defaults).map(key=>[key,restored[key]]));
+ }
+ function currentIntensity(source=providers.get(activeSource)?.intensity?.()){
+  const min=Number(source?.min)||0,max=Number(source?.max)||100;return source?100*(Number(source.value)-min)/(max-min):initialIntensity;
+ }
+ function persist(){
+  if(restoringProfile)return;
+  try{if(imageKey)MapExportState.patch(imageKey,{mapStyle:styleState(),intensity:currentIntensity()});else writePreference('tem-map-png-style',styleState())}
+  catch(error){MapExportState.report(error.message)}
+ }
+ function selectImage(key){
+  if(key===imageKey)return false;imageKey=key;restoringProfile=true;
+  try{
+   const saved=MapExportState.read(key);applyStyle(saved.mapStyle||initialStyle);
+   const intensity=Number.isFinite(saved.intensity)?Math.max(0,Math.min(100,saved.intensity)):initialIntensity;
+   for(const provider of providers.values()){const source=provider.intensity?.();if(!source)continue;const min=Number(source.min)||0,max=Number(source.max)||100;source.value=min+intensity*(max-min)/100;source.dispatchEvent(new Event('input',{bubbles:true}))}
+  }catch(error){MapExportState.report(error.message)}finally{restoringProfile=false}
+  if(dialog?.open){syncControls();queuePreview()}return true;
+ }
  const register=(id,provider)=>providers.set(id,provider);
  const symbolFont=size=>`${size}px "Arial Unicode MS","Segoe UI Symbol",sans-serif`;
  function legendEntries(nodes){
@@ -181,20 +204,22 @@ const MapPngExport=(()=>{
    ctx.font=`bold ${barFont}px Arial`;ctx.textAlign='center';ctx.textBaseline='top';ctx.lineJoin='round';ctx.lineWidth=outline*2;ctx.strokeStyle=stroke;ctx.fillStyle=choice.scale_bar_colour;
    ctx.strokeText(bar.label,cx,box.y);ctx.fillText(bar.label,cx,box.y);ctx.fillStyle=stroke;ctx.fillRect(left-outline,y-outline,bar.pixels+2*outline,thickness+2*outline);ctx.fillStyle=choice.scale_bar_colour;ctx.fillRect(left,y,bar.pixels,thickness);
   }
-  if(Math.max(canvas.width,canvas.height)>3200){const factor=3200/Math.max(canvas.width,canvas.height),out=document.createElement('canvas');out.width=Math.round(canvas.width*factor);out.height=Math.round(canvas.height*factor);out.getContext('2d').drawImage(canvas,0,0,out.width,out.height);return out}
+  canvas.imageBounds=bounds;
+  if(Math.max(canvas.width,canvas.height)>3200){const factor=3200/Math.max(canvas.width,canvas.height),out=document.createElement('canvas');out.width=Math.round(canvas.width*factor);out.height=Math.round(canvas.height*factor);out.getContext('2d').drawImage(canvas,0,0,out.width,out.height);out.imageBounds={x:0,y:bounds.y*out.height/canvas.height,width:out.width,height:bounds.height*out.height/canvas.height};return out}
   return canvas;
  }
  async function placeholder({source,width,height,fieldNm,name='',hex=false,file_id,choice=settings()}){
   if(!source||!(width>0&&height>0))throw new Error('Select an image to preview its export settings.');
   const map=new Image();map.src=source;await map.decode();
   const longest=Math.max(width,height),canvas=compose({map,width:Math.round(1800*width/longest),height:Math.round(1800*height/longest),fieldNm,name,hex,choice,legend:[{text:'Legend placeholder',colour:'#a4adba'}]});
-  return {url:canvas.toDataURL('image/png'),file_id,placeholder:true};
+  return {url:canvas.toDataURL('image/png'),file_id,placeholder:true,imageBounds:canvas.imageBounds};
  }
  function syncControls(){
   const choice=settings();for(const input of dialog.querySelectorAll('[data-map-setting]')){const key=input.dataset.mapSetting;input.type==='checkbox'?input.checked=choice[key]:input.value=['text_scale','legend_opacity'].includes(key)?Math.round(choice[key]*100):choice[key]}
   for(const button of dialog.querySelectorAll('[data-map-position]'))button.setAttribute('aria-pressed',String(choice[button.dataset.mapPosition].split('-')[Number(button.dataset.axis)]===button.dataset.value));
   for(const group of ['legend','scale_bar'])for(const input of dialog.querySelectorAll(`[data-overlay="${group}"]`))input.disabled=!choice[group];
   syncIntensity();
+  fftEditor?.sync();
  }
  const intensitySource=()=>providers.get(activeSource)?.intensity?.();
  function syncIntensity(){
@@ -210,6 +235,7 @@ const MapPngExport=(()=>{
  const previewKey=()=>String(ready())+'|'+(providers.get(activeSource)?.key?.()||'')+'|'+(intensitySource()?.value??'')+'|'+(intensitySource()?.disabled??'');
  const ready=()=>Boolean(providers.get(activeSource)?.ready());
  function queuePreview(){
+  fftEditor?.invalidate();
   ++revision;clearTimeout(timer);preview=null;dialog.querySelector('.map-export-save').disabled=true;
   const status=dialog.querySelector('.map-export-status'),image=dialog.querySelector('.map-export-preview img');image.hidden=true;
   dialog.querySelector('.map-export-message').hidden=ready();
@@ -222,18 +248,16 @@ const MapPngExport=(()=>{
    const rendered=await (isPlaceholder?provider.placeholder(choice):provider.render(choice));const image=new Image();image.src=rendered.url;await image.decode();
    if(!dialog.open||turn!==revision)return;
    if(isPlaceholder===ready()){queuePreview();return}
-   image.alt=isPlaceholder?'Current image with placeholder export legend':'TEM map PNG export preview';dialog.querySelector('.map-export-preview img').replaceWith(image);preview={...rendered,placeholder:isPlaceholder};status.textContent=`${image.naturalWidth} × ${image.naturalHeight} px`;dialog.querySelector('.map-export-save').disabled=isPlaceholder||!ready();
+   image.alt=isPlaceholder?'Current image with placeholder export legend':'TEM map PNG export preview';dialog.querySelector('.map-export-preview img').replaceWith(image);preview={...rendered,placeholder:isPlaceholder};fftEditor?.setPreview(preview,image);status.textContent=`${image.naturalWidth} × ${image.naturalHeight} px`;dialog.querySelector('.map-export-save').disabled=isPlaceholder||!ready()||Boolean(fftEditor?.busy());
   }catch(error){if(dialog.open&&turn===revision){status.textContent='Preview unavailable: '+error.message;preview=null;dialog.querySelector('.map-export-message').hidden=true}}
  }
  function open(source='main',button){
-  if(!dialog||saving)return;activeSource=source;opener=button;syncControls();dialog.showModal();queuePreview();
+  if(!dialog||saving)return;activeSource=source;opener=button;selectImage(providers.get(source)?.fft?.().key||'');syncControls();dialog.showModal();queuePreview();
   lastKey=previewKey();
-  clearInterval(poll);poll=setInterval(()=>{const key=previewKey();if(key!==lastKey&&!saving){lastKey=key;syncIntensity();queuePreview()}},750);
+  clearInterval(poll);poll=setInterval(()=>{fftEditor?.sync();const key=previewKey();if(key!==lastKey&&!saving){lastKey=key;syncIntensity();queuePreview()}},750);
  }
  function initialize(){
-  const saved=readPreference('tem-map-png-style',{});mode=saved.mode==='paper'?'paper':'standard';
-  for(const key of ['standard','paper']){if(themes[saved.backgrounds?.[key]])backgrounds[key]=saved.backgrounds[key];if(typeof saved.names?.[key]==='boolean')names[key]=saved.names[key]}
-  const restored=normalize(saved.options||{});for(const key of Object.keys(defaults))options[key]=restored[key];
+  initialStyle=readPreference('tem-map-png-style',{});applyStyle(initialStyle);initialStyle=styleState();initialIntensity=currentIntensity(providers.get('main')?.intensity?.());
   dialog=document.createElement('dialog');dialog.id='map-export-dialog';dialog.className='map-export-dialog';dialog.setAttribute('aria-labelledby','map-export-title');
   const positions=(key,label)=>[['horizontal',['left','right'],1],['vertical',['top','bottom'],0]].map(([axis,values,index])=>`<span class="signal-toggle inspector-layout" role="group" aria-label="${label} ${axis} position">${values.map(value=>`<button type="button" data-map-position="${key}_position" data-axis="${index}" data-value="${value}" data-overlay="${key}">${value[0].toUpperCase()+value.slice(1)}</button>`).join('')}</span>`).join('');
   dialog.innerHTML=`<header class="map-export-heading"><h2 id="map-export-title">Map export settings</h2><button type="button" class="map-export-close" aria-label="Close map export settings">×</button></header>
@@ -244,16 +268,19 @@ const MapPngExport=(()=>{
    <section><div class="map-export-fields"><label class="check"><input type="checkbox" data-map-setting="legend">Legend</label>${positions('legend','Legend')}</div>
    <div class="map-export-fields"><label>Text<input aria-label="Legend text colour" type="color" data-map-setting="legend_colour" data-overlay="legend"></label><label>Shade<input aria-label="Legend shade colour" type="color" data-map-setting="legend_shade" data-overlay="legend"></label><label>Shading<span><input aria-label="Legend shading, percent" type="number" required min="0" max="100" step="1" data-map-setting="legend_opacity" data-overlay="legend"> %</span></label></div></section>
    <section><div class="map-export-fields"><label class="check"><input type="checkbox" data-map-setting="scale_bar">Scale bar</label>${positions('scale_bar','Scale bar')}</div><div class="map-export-fields"><label>Colour<input aria-label="Scale bar colour" type="color" data-map-setting="scale_bar_colour" data-overlay="scale_bar"></label></div></section>
-   <span class="settings-help"><button type="button" class="settings-help-button" aria-label="About map export settings">ⓘ</button><span class="settings-help-popup" role="tooltip">Shared by TEM maps, PCA/NMF and batch exports. Paper uses larger text and starts with the sample name hidden. Phase colours follow the displayed map. Hex maps use hexagonal legend keys. Legends sit on the image with adjustable shading; scale bars use the image calibration. Overlays sharing a corner are separated automatically. The preview shows the actual PNG layout; checkerboard areas export as transparent.</span></span>
+   <span class="settings-help"><button type="button" class="settings-help-button" aria-label="About map export settings">ⓘ</button><span class="settings-help-popup" role="tooltip">Settings save automatically for each image and are shared by its TEM and PCA/NMF map exports. Batch exports use the chosen map style without FFT inset layouts. Paper uses larger text and starts with the sample name hidden. Phase colours follow the displayed map. Hex maps use hexagonal legend keys. Legends sit on the image with adjustable shading; scale bars use the image calibration. Overlays sharing a corner are separated automatically. The preview shows the actual PNG layout; checkerboard areas export as transparent.</span></span>
    </div><div class="map-export-preview"><img alt="TEM map PNG export preview" hidden><span class="map-export-message" role="status" hidden>Complete a grid and finish updating the map to preview its export.</span></div></div>
-   <footer><span class="map-export-status" role="status" aria-live="polite"></span><button type="button" class="map-export-save" disabled>Export PNG</button></footer>`;
+   <footer><div><span class="map-export-status" role="status" aria-live="polite"></span><button type="button" class="map-export-persistence" aria-live="polite" title="Export settings save automatically for each image. Click to retry a failed save.">Settings saved</button></div><button type="button" class="map-export-save" disabled>Export PNG</button></footer>`;
   document.body.append(dialog);
+  const saveStatus=dialog.querySelector('.map-export-persistence');MapExportState.subscribe((text,failed)=>{saveStatus.textContent=text;saveStatus.classList.toggle('save-failed',failed)});saveStatus.onclick=()=>MapExportState.flush();
+  document.addEventListener('tem-image-opened',()=>selectImage(providers.get('main')?.fft?.().key||''));
+  fftEditor=MapFftInsets.mount(dialog,{source:()=>providers.get(activeSource)?.fft?.(),changed:()=>{dialog.querySelector('.map-export-save').disabled=saving||!preview||preview.placeholder||!ready()||Boolean(fftEditor?.busy())}});
   dialog.querySelector('.map-export-intensity input').oninput=event=>setIntensity(Number(event.target.value));
-  document.addEventListener('input',event=>{if(dialog.open&&!saving&&event.target===intensitySource()){lastKey=previewKey();syncIntensity();queuePreview()}});
+  document.addEventListener('input',event=>{if(restoringProfile)return;if(imageKey&&[...providers.values()].some(p=>event.target===p.intensity?.())){try{MapExportState.patch(imageKey,{intensity:currentIntensity(event.target)})}catch(error){MapExportState.report(error.message)}}if(dialog.open&&!saving&&event.target===intensitySource()){lastKey=previewKey();syncIntensity();queuePreview()}});
   for(const id of ['map-export-settings','pca-export-settings']){const button=document.getElementById(id);if(button)button.onclick=()=>open(id.startsWith('pca')?'detail':'main',button)}
   dialog.querySelector('.map-export-close').onclick=()=>dialog.close();
   dialog.addEventListener('cancel',event=>{if(saving)event.preventDefault()});
-  dialog.addEventListener('close',()=>{++revision;clearTimeout(timer);clearInterval(poll);preview=null;opener?.focus({preventScroll:true})});
+  dialog.addEventListener('close',()=>{++revision;clearTimeout(timer);clearInterval(poll);preview=null;fftEditor?.close();MapExportState.flush();opener?.focus({preventScroll:true})});
   for(const button of dialog.querySelectorAll('[data-map-position]'))button.onclick=()=>{
    const key=button.dataset.mapPosition,corner=settings()[key].split('-');corner[Number(button.dataset.axis)]=button.dataset.value;options[key]=corner.join('-');persist();syncControls();queuePreview();
   };
@@ -264,13 +291,13 @@ const MapPngExport=(()=>{
    persist();syncControls();queuePreview();
   });
   dialog.querySelector('.map-export-save').onclick=async()=>{
-   if(!preview||preview.placeholder||saving||!ready())return;const rendered=preview;saving=true;const status=dialog.querySelector('.map-export-status');status.textContent='Saving PNG…';
+   if(!preview||preview.placeholder||saving||!ready()||fftEditor?.busy())return;saving=true;fftEditor?.setLocked(true);const status=dialog.querySelector('.map-export-status');status.textContent='Saving PNG…';
    for(const input of dialog.querySelectorAll('input,select,button'))input.disabled=true;
-   try{if(settings().background==='transparent'&&!config.map_export_styles)throw new Error('Restart TEM Workbench, then reload to save transparent maps.');const saved=await api('export-spectrum',{file_id:rendered.file_id,image_kind:'real_space_map',format:'png',frames:[rendered.url]});status.textContent='Saved: '+saved.path}
+   try{if(!await MapExportState.flush())throw new Error('Export settings could not be saved. Retry saving settings first.');const rendered=fftEditor?fftEditor.flatten(preview):preview;if(settings().background==='transparent'&&!config.map_export_styles)throw new Error('Restart TEM Workbench, then reload to save transparent maps.');const saved=await api('export-spectrum',{file_id:rendered.file_id,image_kind:'real_space_map',format:'png',frames:[rendered.url]});status.textContent='Saved: '+saved.path}
    catch(error){status.textContent='Export failed: '+error.message}
-   finally{saving=false;for(const input of dialog.querySelectorAll('input,select,button'))input.disabled=false;syncControls();dialog.querySelector('.map-export-save').disabled=!preview||preview.placeholder||!ready()}
+   finally{saving=false;for(const input of dialog.querySelectorAll('input,select,button'))input.disabled=false;fftEditor?.setLocked(false);syncControls();dialog.querySelector('.map-export-save').disabled=!preview||preview.placeholder||!ready()}
   };
  }
  document.addEventListener('DOMContentLoaded',initialize);
- return {settings,normalize,theme,compose,paper:compose,placeholder,scaleBar,wrap,legendLayout,legendEntries,overlayBoxes,register,open};
+ return {settings,selectImage,normalize,theme,compose,paper:compose,placeholder,scaleBar,wrap,legendLayout,legendEntries,overlayBoxes,register,open};
 })();
