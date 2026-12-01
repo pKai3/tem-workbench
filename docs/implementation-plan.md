@@ -2,9 +2,9 @@
 
 Last updated: 1 December 2026
 
-## FFT map exports and saved maps release — approved 1 December 2026
+## FFT map exports and saved maps release — published v1.0.44, 1 December 2026
 
-The user requested committing and versioning the completed FFT inset, per-image export configuration and saved-map changes. Prepare the next patch release through **Publish Workbench release**, retaining all analysis/JavaScript, Windows/macOS update, native-launcher, packaging and uploaded-asset verification gates. The workflow assigns the version after verification; publication and release references will be recorded when complete.
+The user requested committing and versioning the completed FFT inset, per-image export configuration and saved-map changes. Implementation `ea002c5` was published as **[v1.0.44](https://github.com/pKai3/tem-workbench/releases/tag/v1.0.44)**, release commit `9ca8ed0`, through the [manual Publish Workbench release workflow](https://github.com/pKai3/tem-workbench/actions/runs/46583545281). All 810 Python checks passed (28 platform/environment skips), all 81 JavaScript suites passed, and Windows/macOS update, native-launcher, packaging and uploaded-asset verification gates succeeded. The latest stable release includes the 3,576,877-byte update ZIP and checksum. The local checkout was fast-forwarded to the workflow-created version commit.
 
 ## Latest computed map per image — approved and completed locally 1 December 2026
 
