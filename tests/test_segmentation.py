@@ -609,6 +609,56 @@ class SegmentationTests(unittest.TestCase):
         restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertEqual(restarted.workflows.get(restarted.store.study(self.sid))['mode'],'basic')
 
+    def test_basic_rows_persist_and_allow_pooled_training(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
+        service.workflows.create('project','Plan')
+        other=service.store.create(self.root,'Other',np.zeros((20,24),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        for index,sid in enumerate([self.sid,other['id']]):
+            image=service.store.study(sid);image.update(study_group='Plan');image['source']['project_id']='project';atomic_json(service.store.folder(sid)/'study.json',image)
+            draft=service.store.draft(sid);draft['strokes']=[dict(id='stroke',class_index=index,points=[[1,1],[3,3]],stroke_width=1)];service.store.save_draft(sid,draft)
+        service.jobs['unrelated']=dict(id='unrelated',state='running',study=self.sid)
+        row=service.api('basic-row',dict(project='project',name='Plan',training_images=[self.sid,other['id']],apply_images=[other['id']]))
+        service.jobs.clear()
+        self.assertEqual(row['training_images'],[self.sid,other['id']])
+        with self.assertRaisesRegex(ValueError,'another window'):service.api('basic-row',dict(project='project',name='Plan',row=row['id'],revision=0,apply_images=[]))
+        with self.assertRaisesRegex(ValueError,'distinct active'):service.api('basic-row',dict(project='project',name='Plan',row=row['id'],revision=row['revision'],apply_images=['unknown']))
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            job=service.submit(self.sid,'train',{'basic_row':row['id']})
+        self.assertEqual([i['image_id'] for i in job['training_images']],[self.sid,other['id']])
+        self.assertEqual(job['basic_row'],row['id'])
+        saved=service.workflows.row(service.store.study(self.sid),row['id'])
+        self.assertEqual(saved['classifier_id'],job['classifier_family']['id'])
+        self.assertEqual(saved['apply_images'],[other['id']])
+        with self.assertRaisesRegex(ValueError,'Finish or cancel training'):service.api('basic-row',dict(project='project',name='Plan',row=row['id'],revision=saved['revision'],apply_images=[]))
+        restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual(restarted.workflows.row(restarted.store.study(self.sid),row['id']),saved)
+
+    def test_basic_reused_training_preserves_chosen_targets(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.workflows.create('project','Plan')
+        image=service.store.study(self.sid);image.update(study_group='Plan');image['source']['project_id']='project';atomic_json(service.store.folder(self.sid)/'study.json',image)
+        other=service.store.create(self.root,'Target',np.zeros((20,24),np.uint8),self.study['calibration'],{'project_id':'project'},['Beta','Alpha'])
+        other.update(study_group='Plan');atomic_json(service.store.folder(other['id'])/'study.json',other)
+        first=service.api('basic-row',dict(project='project',name='Plan',training_images=[self.sid],apply_images=[self.sid]))
+        second=service.api('basic-row',dict(project='project',name='Plan',training_images=[self.sid],apply_images=[other['id']]))
+        service.workflows.link_row(image,first['id'],'family')
+        service.workflows.link_row(image,second['id'],'family')
+        rows=service.workflows.rows(service.workflows.get(image))
+        self.assertEqual(len(rows),1)
+        self.assertEqual(set(rows[0]['apply_images']),{self.sid,other['id']})
+
+    def test_study_deletion_is_recoverable_and_blocks_running_work(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        image=service.store.study(self.sid);image.update(study_group='Plan');image['source']['project_id']='project';atomic_json(service.store.folder(self.sid)/'study.json',image)
+        original={str(p):p.read_bytes() for p in service.store.folder(self.sid).rglob('*') if p.is_file()}
+        service.jobs['busy']=dict(id='busy',study=self.sid,state='running')
+        with self.assertRaisesRegex(ValueError,'Finish or cancel'):service.api('delete-study',dict(project='project',name='Plan'))
+        service.jobs.clear();service.api('delete-study',dict(project='project',name='Plan'))
+        status=service.status();self.assertEqual(status['studies'],[]);self.assertEqual(status['deleted_studies'][0]['name'],'Plan')
+        with self.assertRaisesRegex(ValueError,'Restore this study'):service.store.active_study(self.sid)
+        self.assertEqual({str(p):p.read_bytes() for p in service.store.folder(self.sid).rglob('*') if p.is_file()},original)
+        service.api('restore-study',dict(project='project',name='Plan'));self.assertEqual(service.status()['studies'][0]['id'],self.sid)
+
     def test_comparison_supports_four_results_and_independent_image_geometry(self):
         versions=[self.checkpoint() for _ in range(4)]
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))

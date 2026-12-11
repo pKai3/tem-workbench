@@ -26,6 +26,7 @@
   let tableView=localStorage.getItem('tem-segmentation-classifier-view')==='table';
   const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(className)e.className=className;return e};
   const button=(text,action)=>{const e=node('button',text);e.type='button';e.onclick=guard(action);return e};
+  const imageButton=image=>SegmentationImagePreview.attach(button(image.name,async()=>{await openImage(image.id);dialog.close();$('tab-edit').click()}),image);
   const guard=action=>async()=>{try{$('classifier-error').textContent='';await action()}catch(e){$('classifier-error').textContent=e.message;if(!dialog.open)fail(e)}};
   function context(){const s=state(),image=s.config.studies.find(i=>i.id===s.sid);return{...s,image,path:image?pathOf(image):null}}
   function images(){const {config,path}=context();return path?config.studies.filter(i=>same(pathOf(i).slice(0,2),path.slice(0,2))):[]}
@@ -101,7 +102,7 @@
      const members=sampleImages.filter(i=>pathOf(i)[3]===condition);groupRow(members,'condition',[...path.slice(0,2),sample,condition],2);
      for(const image of members){
       const status=config.image_status?.[image.id]||{},a=assignedTo(image),tr=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
-      check.append(trainingCheck([image],image.name));name.style.paddingLeft='62px';name.append(button(image.name,async()=>{await openImage(image.id);dialog.close()}));
+      check.append(trainingCheck([image],image.name));name.style.paddingLeft='62px';name.append(imageButton(image));
       name.append(...badges(image));if(trained.has(image.id))name.append(node('small','Used by selected model'));
       if(!eligible(image))name.append(node('small',status.training?.strokes?'Different classes':'No strokes'));
       else name.append(node('small',status.training.strokes+' strokes · draft r'+status.training.revision));
@@ -124,7 +125,7 @@
    $('classifier-tree-head').replaceChildren(...['Train','Image','Sample','Condition','Assigned classifier','Training','Saved result'].map(label=>{const th=node('th',label);th.scope='col';return th}));
    for(const image of images()){
     const row=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),training=node('td'),result=node('td'),a=assignedTo(image),status=config.image_status?.[image.id]||{};
-    check.append(trainingCheck([image],image.name));name.append(button(image.name,async()=>{await openImage(image.id);dialog.close()}));
+    check.append(trainingCheck([image],image.name));name.append(imageButton(image));
     if(a?.level==='image'||overrideRows.has(image.id))assignment.append(node('small','Image override'),assignmentSelect(image,'image',[...pathOf(image),image.id]));
     else assignment.append(node('span',a?assignmentName(a):'No classifier'),node('small',a?'From '+a.level:''),button('Override…',()=>{overrideRows.add(image.id);renderTree()}));
     if(a&&versionNotice(a.ref))assignment.append(node('span',versionNotice(a.ref),'seg-model-warning'));
@@ -190,13 +191,14 @@
    const sig=JSON.stringify([c.config.classifiers,c.config.assignments,c.config.image_status,c.sid,c.config.jobs.map(j=>[j.id,j.state]),c.config.studies.map(i=>[i.id,...pathOf(i)])]);if(!force&&sig===signature)return;signature=sig;
    $('classifier-study-title').textContent=(c.path?.[1]||'Study')+' · classifiers';renderModel();
   }
-  async function open(){await flush();await refresh();const {sid,config}=context();selected=new Set([sid]);overrideRows.clear();const a=config.image_status?.[sid]?.assignment,entry=versions().find(v=>key(v.ref)===key(a?.ref));familyId=entry?.family.id||'';versionKey=key(entry?.ref);$('new-classifier-name').value='';$('classifier-experiment').value=$('experiment-name').value;$('classifier-error').textContent=$('classifier-notice').textContent='';dialog.showModal();render(true)}
+  let inline=false,openEpoch=0;
+  async function open(asInline=false){const epoch=++openEpoch;await flush();await refresh();if(epoch!==openEpoch)return;const {sid,config}=context();selected=new Set(sid?[sid]:[]);overrideRows.clear();const a=config.image_status?.[sid]?.assignment,entry=versions().find(v=>key(v.ref)===key(a?.ref));familyId=entry?.family.id||'';versionKey=key(entry?.ref);$('new-classifier-name').value='';$('classifier-experiment').value=$('experiment-name').value;$('classifier-error').textContent=$('classifier-notice').textContent='';if(dialog.open)dialog.close();inline=asInline===true;dialog.dataset.inline=String(inline);if(inline)dialog.show();else dialog.showModal();render(true)}
   $('classifiers-open').onclick=guard(open);$('classifier-close').onclick=()=>dialog.close();
   $('classifier-family').onchange=()=>{familyId=$('classifier-family').value;versionKey='';renderModel()};
   $('classifier-version').onchange=()=>{versionKey=$('classifier-version').value;renderModel()};
   $('training-use-previous').onclick=()=>{selected=new Set(currentModel()?.training_images.map(i=>i.image_id)||[]);renderModel()};
   $('training-clear').onclick=()=>{selected.clear();renderModel()};
-  $('classifier-settings').onclick=()=>{dialog.close();settings()};
+  $('classifier-settings').onclick=()=>{if(!inline)dialog.close();settings()};
   let repeatedTraining=null;
   async function trainRequest(body){
    const job=await api('run',body);
@@ -225,6 +227,6 @@
    const own=versions().filter(v=>v.ref.image===sid&&(v.legacy_image===sid||v.training_images.length===1&&v.training_images[0].image_id===sid)).at(-1);
    await trainRequest({study:sid,action:'train',training_images:[sid],classifier_id:own?.family.id,classifier_name:image.name,settings:draft.settings,label:$('experiment-name').value.trim()||'Training '+new Date().toLocaleTimeString()});await refresh();
   }
-  return{render,open,trainCurrent,applyToImages:predictImages,name:modelName,predictionContext,versionNotice};
+  return{render,open,closeInline(){openEpoch++;if(inline){dialog.close();inline=false}},trainCurrent,trainRequest,applyToImages:predictImages,name:modelName,predictionContext,versionNotice};
  }};
 })();

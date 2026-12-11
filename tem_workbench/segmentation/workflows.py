@@ -6,7 +6,7 @@ import shutil
 import time
 import uuid
 
-from .classifiers import group_path
+from .classifiers import Classifiers, group_path
 from .store import atomic_json, read_json
 
 
@@ -16,7 +16,103 @@ class Workflows:
     @staticmethod
     def key(project, name): return json.dumps([project, name], ensure_ascii=False, separators=(',', ':'))
 
-    def records(self): return list(copy.deepcopy(self.store.index.get('study_workflows', {})).values())
+    def records(self, catalog=None):
+        deleted = self.store.index.get('deleted_studies', {})
+        records = [copy.deepcopy(v) for k, v in self.store.index.get('study_workflows', {}).items() if k not in deleted]
+        for record in records:
+            if record.get('mode') == 'basic': record['classifier_rows'] = self.rows(record, catalog)
+        return records
+
+    def rows(self, record, catalog=None):
+        rows = copy.deepcopy(record.get('classifier_rows', []))
+        known = {r.get('classifier_id') for r in rows}
+        for family in Classifiers(self.store).catalog() if catalog is None else catalog:
+            if family['scope'] != [record['project'], record['name']] or family['id'] in known: continue
+            latest = family['versions'][-1]
+            training = [i['image_id'] for i in latest['training_images']]
+            if not training and latest.get('legacy_image'): training = [latest['legacy_image']]
+            # Preserve actual application history; do not silently select every image.
+            refs = [v['ref'] for v in family['versions']]
+            targets = []
+            for image in self.store.list():
+                if group_path(image)[:2] != family['scope']: continue
+                if any(self.store.version(image['id'], v)[1].get('model_ref') in refs for v in image['versions']): targets.append(image['id'])
+            rows.append(dict(id='model-' + family['id'], name=family['name'], classifier_id=family['id'],
+                             training_images=training, apply_images=targets, revision=0))
+        return rows
+
+    def update_row(self, project, name, body):
+        with self.store.lock:
+            if self.key(project, name) in self.store.index.get('deleted_studies', {}): raise ValueError('Restore this study before editing it.')
+            record = self.store.index.get('study_workflows', {}).get(self.key(project, name))
+            if not record or record.get('mode') != 'basic': raise ValueError('Choose a Basic study.')
+            rows = self.rows(record)
+            row = next((r for r in rows if r['id'] == body.get('row')), None)
+            if body.get('row') and row is None: raise ValueError('This training row no longer exists.')
+            if row and body.get('revision') != row.get('revision', 0): raise ValueError('This row changed in another window. Reload before editing it.')
+            if row is None:
+                row = dict(id=uuid.uuid4().hex, name='Training set ' + str(len(rows) + 1), training_images=[], apply_images=[], revision=0)
+                rows.append(row)
+            if body.get('remove'):
+                if any(f['id'] == row.get('classifier_id') for f in Classifiers(self.store).catalog()):
+                    raise ValueError('Keep trained rows; their classifiers and results are still in use.')
+                rows.remove(row)
+            else:
+                eligible = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name] and not i.get('removed_from_study_at')}
+                for field in ('training_images', 'apply_images'):
+                    if field not in body: continue
+                    ids = body[field]
+                    if not isinstance(ids, list) or len(ids) > 250 or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)) or not set(ids) <= eligible:
+                        raise ValueError('Choose distinct active images from this study.')
+                    if field == 'training_images' and len(ids) > 100: raise ValueError('Choose at most 100 training images.')
+                    row[field] = list(ids)
+                row['revision'] = row.get('revision', 0) + 1
+            previous = copy.deepcopy(record)
+            try:
+                record['classifier_rows'] = rows; self.store.save_index()
+            except Exception:
+                record.clear(); record.update(previous); raise
+            return copy.deepcopy(row)
+
+    def row(self, image, row_id):
+        record = self.get(image)
+        row = next((r for r in self.rows(record) if r['id'] == row_id), None) if record.get('mode') == 'basic' else None
+        if row is None: raise ValueError('Choose a training row in this Basic study.')
+        return row
+
+    def link_row(self, image, row_id, family_id):
+        with self.store.lock:
+            record = self.get(image); rows = self.rows(record)
+            row = next((r for r in rows if r['id'] == row_id), None)
+            if row is None: raise ValueError('This training row no longer exists.')
+            row['classifier_id'] = family_id
+            row['revision'] = row.get('revision', 0) + 1
+            # Reusing unchanged training can join an existing family. Preserve
+            # every explicitly chosen target when consolidating its rows.
+            for other in rows:
+                if other['id'] != row_id and other.get('classifier_id') == family_id:
+                    row['apply_images'] = list(dict.fromkeys(row['apply_images'] + other['apply_images']))
+            previous = copy.deepcopy(record)
+            try:
+                record['classifier_rows'] = [r for r in rows if r['id'] == row_id or r.get('classifier_id') != family_id]
+                self.store.save_index()
+            except Exception:
+                record.clear(); record.update(previous); raise
+
+    def set_deleted(self, project, name, deleted=True):
+        with self.store.lock:
+            key = self.key(project, name)
+            if key not in self.store.index.get('study_workflows', {}) and not any(group_path(i)[:2] == [project, name] for i in self.store.list()):
+                raise ValueError('Choose an existing study.')
+            before = copy.deepcopy(self.store.index)
+            try:
+                records = self.store.index.setdefault('deleted_studies', {})
+                if deleted: records[key] = dict(project=project, name=name, deleted_at=time.time())
+                else: records.pop(key, None)
+                self.store.save_index()
+            except Exception:
+                self.store.index = before; raise
+            return dict(project=project, name=name, deleted=deleted)
 
     def get(self, image):
         project, name = group_path(image)[:2]

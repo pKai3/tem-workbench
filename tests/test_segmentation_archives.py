@@ -46,6 +46,7 @@ class StudyArchiveTests(unittest.TestCase):
             training_images=[{'image_id':self.sid, 'classes':['Beta','Alpha']}]), 'Trained')
         self.store.index['study_workflows'] = {Workflows.key('p1','Study'):
             dict(project='p1', name='Study', mode='basic', training_image=self.sid,
+                 classifier_rows=[dict(id='row',name='Set',classifier_id='family',training_images=[self.sid],apply_images=[self.sid],revision=1)],
                  model_ref={'image':self.sid,'version':vid})}
         self.store.index['classifier_assignments'] = {Classifiers.key(['p1','Study']): {'family':'family','follow_latest':True}}
         self.store.save_index()
@@ -81,6 +82,9 @@ class StudyArchiveTests(unittest.TestCase):
         self.assertEqual(workflow['mode'],'basic'); self.assertTrue(workflow['imported'])
         self.assertEqual(workflow['training_image'],imported)
         self.assertEqual(workflow['model_ref'],effective['ref'])
+        row=workflow['classifier_rows'][0]
+        self.assertNotEqual(row['id'],'row');self.assertNotEqual(row['classifier_id'],'family')
+        self.assertEqual(row['training_images'],[imported]);self.assertEqual(row['apply_images'],[imported])
         self.assertEqual(result['review'][imported+':'+self.vid+':Beta'],73)
         self.assertEqual(original_index['classifier_assignments'][Classifiers.key(['p1','Study'])],self.store.index['classifier_assignments'][Classifiers.key(['p1','Study'])])
         self.assertEqual(self.store.mask_export(imported,self.vid,'Beta',70,'png')[0],self.store.mask_export(self.sid,self.vid,'Beta',70,'png')[0])

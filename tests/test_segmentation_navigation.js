@@ -76,6 +76,15 @@ async function main(){
   f.reply(oldDetail,f.data('a'));await poll;
   assert.equal(f.c.detail.study.id,'c');assert.equal(f.c.draft.strokes[0].id,'c');
  }
+ // A newer model trained elsewhere must retire old Basic results even when
+ // this target image has no new saved version or changed job of its own.
+ {
+  const f=fixture();let renders=0;f.c.currentWorkflow=()=>({mode:'basic'});f.c.renderVersions=()=>renders++;
+  const poll=f.c.refresh();f.reply(f.requests[0],{...f.c.config,classifiers:[{id:'family',versions:[{number:2}]}]});await poll;
+  assert.equal(renders,1);
+  f.c.pendingStudyId='b';const next=f.c.refresh();f.reply(f.requests[1],{...f.c.config,classifiers:[{id:'family',versions:[{number:3}]}]});await next;
+  assert.equal(renders,1,'Do not redraw the old image while selection is pending');
+ }
  // Clearing the selection also supersedes an in-flight image load.
  {
   const f=fixture(),first=f.c.loadStudy('b');await tick();assert.equal(await f.c.loadStudy(''),true);

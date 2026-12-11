@@ -238,6 +238,14 @@ class Archives:
                 workflow.update(project=project, name=chosen, imported=provenance, storage_root=str(target))
                 if workflow.get('model_ref'): workflow['model_ref'] = remap(workflow['model_ref'])
                 if workflow.get('training_image'): workflow['training_image'] = ids[workflow['training_image']]
+                for row in workflow.get('classifier_rows', []):
+                    row['id'] = uuid.uuid4().hex
+                    for field in ('training_images', 'apply_images'):
+                        if any(i not in ids for i in row.get(field, [])): raise ValueError('Missing planned image dependency in archive.')
+                        row[field] = [ids[i] for i in row.get(field, [])]
+                    if row.get('classifier_id'):
+                        family = row['classifier_id']
+                        row['classifier_id'] = families.get(family) or ('legacy-' + ids[family[7:]] if family.startswith('legacy-') and family[7:] in ids else uuid.uuid4().hex)
                 assignments = {}
                 for field in ASSIGNMENTS:
                     assignments[field] = {}

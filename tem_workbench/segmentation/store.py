@@ -152,6 +152,10 @@ class Store:
 
     def active_study(self, study_id):
         image = self.study(study_id)
+        source = image.get('source', {})
+        scope = [source.get('project_id') or source.get('source_id') or '', image.get('study_group') or 'Ungrouped']
+        if json.dumps(scope, ensure_ascii=False, separators=(',', ':')) in self.index.get('deleted_studies', {}):
+            raise ValueError('Restore this study from Deleted studies before editing or running it.')
         if image.get('removed_from_study_at'):
             raise ValueError('Restore this image from Removed images before editing or running it.')
         return image

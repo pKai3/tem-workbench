@@ -101,20 +101,23 @@ class Segmentation:
 
     def status(self):
         with self.lock:
-            images = self.store.list()
-            catalog = self.classifiers.catalog()
+            deleted = self.store.index.get('deleted_studies', {})
+            images = [i for i in self.store.list() if self.workflows.key(*group_path(i)[:2]) not in deleted]
+            catalog = [f for f in self.classifiers.catalog() if self.workflows.key(*f['scope']) not in deleted]
             image_status = {s['id']: self.classifiers.image_status(s, catalog) for s in images}
             for image in images:
                 draft = self.store.draft(image['id'])
                 image_status[image['id']]['training'] = {
                     **self.classifiers.training_status(image, draft, catalog),
                     'classes': draft['classes'], 'revision': draft['revision'],
+                    'settings': draft['settings'],
                     'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(), 'basic_studies': True, 'study_archives': True,
+                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'basic_training_rows': True, 'study_archives': True,
+                    'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
                     'classifiers': catalog,
@@ -455,6 +458,9 @@ class Segmentation:
             if action == 'gui' and any(j['action'] == 'gui' and j['state'] in ('queued', 'running', 'editing') for j in self.jobs.values()):
                 raise ValueError('Only one managed Fiji editor can be open at a time.')
             study = self.store.active_study(sid)
+            basic_row = self.workflows.row(study, body['basic_row']) if action == 'train' and body.get('basic_row') else None
+            if basic_row and sid != next(iter(basic_row['training_images']), None):
+                raise ValueError('Open the first training image for this row before training.')
             draft = self.store.draft(sid)
             if action not in ('decode', 'gui') and self.detail(sid)['editing_in_fiji']:
                 raise ValueError('Save and return from Fiji before queuing an experiment.')
@@ -485,9 +491,7 @@ class Segmentation:
             if action in ('decode', 'predict') and not (session or model_ref): raise ValueError('Choose a saved checkpoint.')
             training = []
             if action == 'train':
-                selected = body.get('training_images', [sid])
-                if self.workflows.get(study).get('mode') == 'basic' and selected != [sid]:
-                    raise ValueError('Basic studies train on one image. Promote a copy to Advanced for pooled training.')
+                selected = basic_row['training_images'] if basic_row else body.get('training_images', [sid])
                 if not isinstance(selected, list) or not selected or len(selected) > 100 or len(set(selected)) != len(selected):
                     raise ValueError('Select 1–100 distinct training images.')
                 for image_id in selected:
@@ -512,6 +516,7 @@ class Segmentation:
                     for image, data in training], cfg)
                 for existing in self.jobs.values():
                     if existing.get('training_identity') == training_identity and existing['action'] == 'train' and existing['state'] in ('queued', 'running') and group_path(self.store.study(existing['study']))[:2] == group_path(study)[:2]:
+                        if basic_row: self.workflows.link_row(study, basic_row['id'], existing['classifier_family']['id'])
                         return {**copy.deepcopy(existing), 'reused': True, 'reuse_reason': 'active'}
                 if body.get('force_retrain') is not True:
                     for family in self.classifiers.catalog():
@@ -520,6 +525,7 @@ class Segmentation:
                             folder, trained = self.store.version(version['ref']['image'], version['ref']['version'])
                             if self._saved_training_identity(folder, trained) == training_identity:
                                 self.workflows.trained(study, version['ref'])
+                                if basic_row: self.workflows.link_row(study, basic_row['id'], family['id'])
                                 return dict(study=version['ref']['image'], action='train', state='complete', version=version['ref']['version'],
                                             model_ref=version['ref'], reused=True, reuse_reason='saved')
             if action == 'predict':
@@ -563,7 +569,8 @@ class Segmentation:
             training_records = []
             family = None
             if action == 'train':
-                family = self.classifiers.family(sid, body.get('classifier_id'), body.get('classifier_name'))
+                family = ({'id': basic_row.get('classifier_id') or uuid.uuid4().hex, 'name': basic_row['name']}
+                          if basic_row else self.classifiers.family(sid, body.get('classifier_id'), body.get('classifier_name')))
                 inputs = jobfolder / 'training'; inputs.mkdir()
                 for i, (image, data) in enumerate(training):
                     image_file = inputs / f'{i:03d}.tif'
@@ -587,6 +594,9 @@ class Segmentation:
                        state='queued', stage='Queued', created_at=time.time(), settings=cfg,
                        training_signature=request['training_signature'], runtime=runtime, draft_revision=draft['revision'])
             if family: job.update(classifier_family=family, training_images=training_records)
+            if basic_row:
+                job['basic_row'] = basic_row['id']
+                self.workflows.link_row(study, basic_row['id'], family['id'])
             if action == 'train': job.update(training_identity=training_identity, force_retrain=body.get('force_retrain') is True)
             if action == 'predict': job.update(prediction_identity=identity, force_rerun=body.get('force_rerun') is True)
             if model_ref: job['model_ref'] = copy.deepcopy(model_ref)
@@ -809,7 +819,21 @@ class Segmentation:
 
     def api(self, action, body):
         if action == 'export-study': return self.export_study(body)
+        if action in ('delete-study', 'restore-study'):
+            with self.lock:
+                project, name = body.get('project', ''), body.get('name', '')
+                ids = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name]}
+                if action == 'delete-study' and any(j['state'] in ('queued', 'running', 'editing') and
+                        (j['study'] in ids or j.get('model_ref', {}).get('image') in ids or
+                         any(i['image_id'] in ids for i in j.get('training_images', []))) for j in self.jobs.values()):
+                    raise ValueError('Finish or cancel Fiji jobs using this study before deleting it.')
+                return self.workflows.set_deleted(project, name, action == 'delete-study')
         if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
+        if action == 'basic-row':
+            with self.lock:
+                if body.get('row') and any(j.get('basic_row') == body['row'] and j['state'] in ('queued', 'running') for j in self.jobs.values()):
+                    raise ValueError('Finish or cancel training before editing this row.')
+                return self.workflows.update_row(body.get('project', ''), body.get('name', ''), body)
         if action == 'promote-basic-study':
             with self.lock:
                 if any(j['state'] in ('queued', 'running', 'editing') for j in self.jobs.values()):
