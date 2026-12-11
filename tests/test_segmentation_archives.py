@@ -74,6 +74,8 @@ class StudyArchiveTests(unittest.TestCase):
             if path.name not in ('session.json','study.json'): self.assertEqual((folder/path).read_bytes(),data)
         state = self.store.version(imported,self.vid)[1]
         self.assertEqual(state['training_images'][0]['image_id'],imported)
+        self.assertTrue(self.store.result_provenance(imported,self.vid)['self_applied'])
+        self.assertEqual(self.store.result_provenance(imported,self.vid)['training_image_ids'],[imported])
         self.assertNotEqual(state['classifier_family']['id'],'family')
         effective = Classifiers(self.store).effective(image)
         self.assertEqual(effective['ref'],{'image':imported,'version':self.vid})

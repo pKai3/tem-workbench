@@ -1038,7 +1038,7 @@ def make_handler(app):
                 if url.path in ('/segmentation', '/segmentation.js', '/segmentation-models.js', '/segmentation-compare.js', '/segmentation-grouping.js', '/segmentation-import.js', '/image-browser.js', '/segmentation-viewer.js', '/segmentation.css'):
                     name = 'segmentation.html' if url.path == '/segmentation' else url.path[1:]
                     self.send((ROOT/'web'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
-                elif url.path in ('/image-metadata.js', '/segmentation-details.js', '/segmentation-basic.js', '/segmentation-preview.js'):
+                elif url.path in ('/image-metadata.js', '/segmentation-details.js', '/segmentation-basic.js', '/segmentation-preview.js', '/segmentation-output.js'):
                     self.send((ROOT/'web'/url.path[1:]).read_bytes(), 'application/javascript')
                 elif url.path == '/api/segmentation/study-archive':
                     path = app.segmentation.archive_download(query.get('token', [''])[0])

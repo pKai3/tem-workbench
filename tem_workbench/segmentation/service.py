@@ -116,7 +116,7 @@ class Segmentation:
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'basic_training_rows': True, 'study_archives': True,
+                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_archives': True,
                     'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
@@ -526,6 +526,7 @@ class Segmentation:
                             if self._saved_training_identity(folder, trained) == training_identity:
                                 self.workflows.trained(study, version['ref'])
                                 if basic_row: self.workflows.link_row(study, basic_row['id'], family['id'])
+                                self._queue_training_review(version['ref'], [image['id'] for image, _ in training])
                                 return dict(study=version['ref']['image'], action='train', state='complete', version=version['ref']['version'],
                                             model_ref=version['ref'], reused=True, reuse_reason='saved')
             if action == 'predict':
@@ -599,6 +600,7 @@ class Segmentation:
                 self.workflows.link_row(study, basic_row['id'], family['id'])
             if action == 'train': job.update(training_identity=training_identity, force_retrain=body.get('force_retrain') is True)
             if action == 'predict': job.update(prediction_identity=identity, force_rerun=body.get('force_rerun') is True)
+            if action == 'predict' and body.get('purpose') == 'training_review': job['purpose'] = 'training_review'
             if model_ref: job['model_ref'] = copy.deepcopy(model_ref)
             elif action in ('predict', 'checkpoint') and model_state and model_state.get('classifier'):
                 job['model_ref'] = model_state.get('model_ref') or {'image': sid, 'version': model_state['id']}
@@ -611,6 +613,15 @@ class Segmentation:
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._work, name='fiji-segmentation', daemon=True); self.thread.start()
             return copy.deepcopy(job)
+
+    def _queue_training_review(self, ref, image_ids):
+        """The anchor already has probabilities; all other inputs need review too.
+
+        Use the normal duplicate guard and frozen model reference. This also
+        repairs missing review outputs when a saved training job is reused.
+        """
+        return [self.submit(image_id, 'predict', {'model_ref': ref,
+                'purpose': 'training_review', 'label': 'Training review'}) for image_id in image_ids]
 
     def _work(self):
         while True:
@@ -676,6 +687,7 @@ class Segmentation:
             if job.get('force_rerun'): state['force_rerun'] = True
             if job.get('training_identity'): state['training_identity'] = job['training_identity']
             if job.get('force_retrain'): state['force_retrain'] = True
+            if job.get('purpose'): state['purpose'] = job['purpose']
             vid, stage = self.store.stage(job['study'])
             try:
                 for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities', 'training_inputs'):
@@ -688,6 +700,14 @@ class Segmentation:
             except Exception: shutil.rmtree(stage, ignore_errors=True); raise
         self.classifiers.ensure_condition_defaults()
         job['state'] = 'complete'; job['stage'] = 'Complete'
+        if job['action'] == 'train' and job.get('version'):
+            # Publish the classifier before queuing its review predictions.
+            # A review failure must not invalidate the successfully saved model.
+            try:
+                self._queue_training_review({'image': job['study'], 'version': job['version']},
+                                            [i['image_id'] for i in job.get('training_images', [])])
+            except (ValueError, OSError) as exc:
+                job['review_error'] = 'Classifier saved; training review could not be queued: ' + str(exc)
 
     @staticmethod
     def _terminate(process):
@@ -755,6 +775,7 @@ class Segmentation:
                 if version['ref'] != family['versions'][-1]['ref']:
                     warning = 'Older classifier; latest is v' + str(family['versions'][-1]['number'])
             entries.append({**result['versions'][0], 'study': image, 'raw': result['raw'],
+                            **self.store.result_provenance(item['image'], item['version'], saved),
                             'model_ref': ref, 'classifier_label': label, 'model_warning': warning})
         return {'entries': entries, 'channel': channel, 'same_image': mode == 'same'}
 
@@ -881,4 +902,5 @@ class Segmentation:
         if action == 'compare': return self.store.comparison(sid, body['versions'], body['channel'])
         if action == 'compare-items': return self.compare_items(body['items'], body['channel'], body['mode'])
         if action == 'result': return self.store.result(sid, body['version'])
+        if action == 'output-summary': return self.store.output_summary(sid, body['version'])
         raise ValueError('Unknown segmentation request.')

@@ -57,7 +57,7 @@
  let config=null,sid='',detail=null,draft=null,raw=null,selectedClass=0,selectedStrokeIds=new Set(),tool='draw',space=false,drag=null;
  let view={cx:0,cy:0,scale:1,fit:true},undo=[],redo=[],dirty=false,editGeneration=0,saving=null,saveTimer=0,loadGeneration=0,pendingStudyId=null,refreshGeneration=0,frame=0,viewer=null,lastJobs='',comparisonEpoch=0;
  let resultEpoch=0,resultData=null,resultCanvas=null,resultFrame=0,maskPeeking=false,resultCuts={},resultPhases={};try{resultCuts=JSON.parse(localStorage.getItem('tem-segmentation-cutoffs')||'{}')||{}}catch{}
- let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,basicUI=null,imageImporter=null,comparisonUI=null;
+ let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,basicUI=null,imageImporter=null,comparisonUI=null,outputUI=null;
  let lastRemovedImage='',removingImage=false,lastTrainingVersion='',lastResultVersion='',renameTarget=null,lastDeletedVersion=null,workspaceMode='train',pendingVersionAction=null,basicDialogAction='create';
  const samplePickers={};
  for(const [inputId,studyId] of [['field-sample','field-study-group'],['new-sample','new-study-group'],['import-sample','import-study-group']]){
@@ -72,11 +72,11 @@
  function fail(error){const text=error?.message||String(error);$('error').textContent=text;if($('create-dialog').open)$('preparation-status').textContent=text;if($('field-dialog').open)$('field-error').textContent=text;if($('removed-images-dialog').open)$('removed-images-error').textContent=text;if($('deleted-versions-dialog').open)$('deleted-version-error').textContent=text}
  async function projectApi(action,body={}){const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
  function clearError(){$('error').textContent=''}
- async function api(action,body={}){if(body.metadata_review&&!config.image_details)throw new Error('Restart Workbench to save image metadata and calibration.');if(body.model_ref?.follow_latest&&!config.following_classifiers)throw new Error('Restart Workbench to enable Follow latest assignments.');if(action==='run'&&['train','predict'].includes(body.action)&&!config.duplicate_run_guards)throw new Error('Restart Workbench after current Fiji jobs finish to enable duplicate-run protection.');const response=await fetch('/api/segmentation/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
+ async function api(action,body={}){if(action==='output-summary'&&!config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable output summaries.');if(body.metadata_review&&!config.image_details)throw new Error('Restart Workbench to save image metadata and calibration.');if(body.model_ref?.follow_latest&&!config.following_classifiers)throw new Error('Restart Workbench to enable Follow latest assignments.');if(action==='run'&&['train','predict'].includes(body.action)&&!config.duplicate_run_guards)throw new Error('Restart Workbench after current Fiji jobs finish to enable duplicate-run protection.');const response=await fetch('/api/segmentation/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
  const guarded=fn=>async event=>{try{clearError();await fn(event)}catch(e){fail(e)}};
  const editable=()=>Boolean(pendingStudyId===null&&draft&&raw&&!detail.editing_in_fiji&&!detail.decoding);
  function saveStatus(text){$('save-status').textContent=text;$('save-status').dataset.dirty=String(dirty)}
- function changed(){dirty=true;editGeneration++;saveStatus('Saving…');modelUI?.render();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(fail),350)}
+ function changed(){dirty=true;editGeneration++;saveStatus('Saving…');modelUI?.render();basicUI?.render();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(fail),350)}
  async function flush(){
   clearTimeout(saveTimer);
   if(saving){await saving;if(dirty)return flush();return}
@@ -122,7 +122,7 @@
   $('open-fiji').disabled=!editable()||!selectedVersion()||Boolean(config.active)||!config.saved_version_actions;$('return-fiji').hidden=!detail?.editing_in_fiji;
   $('external-status').textContent=detail?.editing_in_fiji?'Fiji owns this edit session. Strokes are being recovered automatically.':detail?.decoding?'Importing editable strokes…':'';
   if(draft)classes();
-  versionControls();modelUI?.render();
+  versionControls();modelUI?.render();basicUI?.render();
  }
  function fillSettings(){
   $('features').replaceChildren(...config.features.map(name=>{const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=name;input.checked=draft.settings.enabled_features.includes(name);input.onchange=changeSettings;label.append(input,document.createTextNode(name.replaceAll('_',' ')));return label}));
@@ -193,7 +193,7 @@
    const response=await fetch('/api/segmentation/status');if(!response.ok)throw new Error('Cannot connect to Workbench');
    const status=await response.json();if(refreshId!==refreshGeneration)return;
    const modelsChanged=JSON.stringify(config?.classifiers)!==JSON.stringify(status.classifiers);
-   config=status;for(const w of config.study_workflows||[])resultCuts={...w.review_cutoffs,...resultCuts};populate();modelUI?.render();
+   config=status;outputUI?.render();for(const w of config.study_workflows||[])resultCuts={...w.review_cutoffs,...resultCuts};populate();modelUI?.render();
    if(modelsChanged&&currentWorkflow()?.mode==='basic'&&pendingStudyId===null&&detail?.study.id===sid)renderVersions();
    const sig=JSON.stringify(config.jobs.map(j=>[j.id,j.state,j.stage,j.version,j.error]));
    if(sig===lastJobs)return;
@@ -203,7 +203,7 @@
     if(refreshId!==refreshGeneration||generation!==loadGeneration||pendingStudyId!==null||d.study.id!==sid)return;
     const updated=d.study.versions.length!==detail?.study.versions.length,external=detail?.editing_in_fiji||detail?.decoding;detail=d;
     if((external||updated)&&!dirty&&!saving){draft=d.draft;if(external){undo=[];redo=[]}fillSettings();requestDraw()}
-    if(updated){const oldResult=lastResultVersion;renderVersions();if(lastResultVersion&&lastResultVersion!==oldResult&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output')}
+    if(updated)renderVersions();
     controls();
    }
    lastJobs=sig;
@@ -249,6 +249,10 @@
  function renderVersions(preferredVersion){
   const versions=detail?.versions||[],training=versions.filter(v=>!isApplicationResult(v));
   let predicted=versions.filter(v=>v.probabilities);if(currentWorkflow()?.mode==='basic')predicted=SegmentationBasic.latestResults(predicted.map(v=>({...v,model_ref:v.model_ref||{image:sid,version:v.id}})),config.classifiers);
+  if(workspaceMode==='train'){
+   const model=currentWorkflow()?.mode==='basic'?basicUI?.activeModel():null;
+   predicted=predicted.filter(v=>model?JSON.stringify(v.model_ref||{image:sid,version:v.id})===JSON.stringify(model.ref):(currentWorkflow()?.mode==='basic'?false:(config.image_status?.[sid]?.predictions||[]).some(p=>p.version===v.id&&(p.self_applied===true||p.model_ref?.image===sid))));
+  }
   const newestTraining=training.at(-1)?.id,newestResult=predicted.at(-1)?.id;
   const selectedTraining=preferredVersion||(newestTraining!==lastTrainingVersion?newestTraining:$('saved-version').value);
   options($('saved-version'),training.slice().reverse().map(v=>[v.id,historyLabel(v)]),selectedTraining);lastTrainingVersion=newestTraining;
@@ -274,7 +278,7 @@
  $('export-version').onclick=guarded(()=>beginVersionAction('export'));
  function resetResult(message=''){setMaskPeek(false);$('result-chart-panel').hidden=true;resultEpoch++;cancelAnimationFrame(resultFrame);resultFrame=0;resultData=null;resultCanvas=null;$('result-controls').hidden=true;$('result-loading').hidden=true;$('result-legend').replaceChildren();$('result-status').textContent=message;requestDraw()}
  async function loadResult(){
-  const version=selectedResult();resetResult(version?'':currentWorkflow()?.mode==='basic'?'No output for the latest classifier yet. Train or apply from Prepare.':'No saved output yet. Train this image or apply a classifier.');
+  const version=selectedResult();resetResult(version?'':currentWorkflow()?.mode==='basic'?'No review from this training set yet. Train classifiers, then review the overlay here.':'No saved output yet. Train this image or apply a classifier.');
   if(!version?.probabilities)return;const epoch=resultEpoch,study=sid;$('result-loading').hidden=false;
   try{
    const data=await api('result',{study,version:version.id});
@@ -295,12 +299,12 @@
  function paintResult(){
   if(!resultData||!resultCanvas)return;const phase=$('result-phase').value,index=phase==='all'?-1:Number(phase),cut=Number($('result-cutoff').value),palette=resultData.classes.map((_,i)=>colors[i%colors.length].slice(1).match(/../g).map(v=>parseInt(v,16)));
   const pixels=phaseOverlay(resultData.labels,index<0?null:resultData.channels[index].gray,index,cut,palette);resultCanvas.getContext('2d').putImageData(new ImageData(pixels,resultCanvas.width,resultCanvas.height),0,0);
-  $('result-status').textContent=index<0?'Saved prediction: '+resultData.label+' · highest-probability phase at each pixel':'Saved prediction: '+resultData.label+' · '+resultData.classes[index]+' ≥ '+cut+'% · whole-field selected area '+SegmentationViewer.area(resultData.channels[index].hist,cut).toFixed(2)+'%';
+  $('result-status').textContent=index<0?'Training review · '+modelUI.name(selectedResult()?.model_ref||{image:sid,version:resultData.id})+' · highest-probability phase at each pixel':'Training review · '+modelUI.name(selectedResult()?.model_ref||{image:sid,version:resultData.id})+' · '+resultData.classes[index]+' ≥ '+cut+'% · whole-field selected area '+SegmentationViewer.area(resultData.channels[index].hist,cut).toFixed(2)+'%';
   $('result-legend').replaceChildren(...resultData.classes.map((name,i)=>{const item=document.createElement('button');item.type='button';item.className='seg-phase-key';item.style.setProperty('--phase-color',colors[i%colors.length]);item.textContent=name+(index<0?' · '+(100*resultData.class_counts[i]/resultData.labels.length).toFixed(2)+'%':'');item.setAttribute('aria-pressed',String(i===index));item.title='Review '+name+' probability mask';item.onclick=()=>{$('result-phase').value=String(i);phaseChanged()};return item}));
   $('result-area').textContent=index<0?'':SegmentationViewer.area(resultData.channels[index].hist,cut).toFixed(2)+'% selected area';
   $('result-chart-panel').hidden=false;SegmentationViewer.renderCutoffChart($('result-chart'),resultData.channels.map((c,i)=>({...c,name:resultData.classes[i],color:colors[i%colors.length]})),index,cut);requestDraw();
  }
- function setMaskPeek(value){maskPeeking=Boolean(value&&workspaceMode==='output'&&resultData);$('result-peek').setAttribute('aria-pressed',String(maskPeeking));requestDraw()}
+ function setMaskPeek(value){maskPeeking=Boolean(value&&workspaceMode==='train'&&resultData);$('result-peek').setAttribute('aria-pressed',String(maskPeeking));requestDraw()}
  $('result-peek').onpointerdown=e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setMaskPeek(true)};
  $('result-peek').onpointerup=$('result-peek').onpointercancel=()=>setMaskPeek(false);
  $('result-peek').onkeydown=e=>{if(e.code==='Space'||e.key==='Enter'){e.preventDefault();setMaskPeek(true)}};
@@ -351,7 +355,7 @@
  function minimumZoom(){return SegmentationViewer.minimumZoom(canvasWidth,canvasHeight,raw.width,raw.height)}
  function zoom(factor,anchor=[canvasWidth/2,canvasHeight/2]){if(!raw)return;Object.assign(view,SegmentationViewer.zoomAt(view,factor,anchor,canvasWidth,canvasHeight,minimumZoom()),{fit:false});requestDraw()}
  function requestDraw(){if(raw){Object.assign(view,SegmentationViewer.constrainView(view,canvasWidth,canvasHeight,raw.width,raw.height));SegmentationViewer.syncZoom(zoomPicker.select,view.scale,view.fit,minimumZoom());$('native').disabled=minimumZoom()>1}if(!frame)frame=requestAnimationFrame(draw)}
- function draw(){frame=0;const ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1,w=Math.round(canvasWidth*dpr),h=Math.round(canvasHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,canvasWidth,canvasHeight);if(!raw)return;ctx.translate(canvasWidth/2,canvasHeight/2);ctx.scale(view.scale,view.scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=view.scale<1;ctx.drawImage(raw,0,0);if(workspaceMode==='output'&&resultCanvas&&!maskPeeking&&$('show-result').checked&&!document.body.classList.contains('seg-focus')){ctx.save();ctx.globalAlpha=Number($('result-opacity').value)/100;ctx.drawImage(resultCanvas,0,0);ctx.restore()}if(workspaceMode==='train'&&$('show-strokes').checked){for(const stroke of [...draft.strokes,...(drag?.stroke?[drag.stroke]:[])]){if(!stroke.points.length)continue;ctx.beginPath();ctx.strokeStyle=colors[stroke.class_index%colors.length];ctx.lineWidth=displayStrokeWidth(stroke.stroke_width,view.scale,Number(strokeVisibility.value));ctx.lineCap='round';ctx.lineJoin='round';ctx.moveTo(...stroke.points[0]);for(const point of stroke.points.slice(1))ctx.lineTo(...point);if(['rectangle','oval','polygon','freehand','traced','composite'].includes((stroke.roi_type||'').toLowerCase())){ctx.closePath();ctx.save();ctx.globalAlpha=.2;ctx.fillStyle=ctx.strokeStyle;ctx.fill();ctx.restore()}if(selectedStrokeIds.has(stroke.id)){ctx.save();const width=ctx.lineWidth;ctx.strokeStyle='#11161d';ctx.lineWidth=width+4/view.scale;ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=width+2/view.scale;ctx.stroke();ctx.restore()}ctx.stroke()}}$('canvas-status').textContent=Math.round(view.scale*100)+'% · '+(workspaceMode==='output'?(maskPeeking?'Original · release Space to restore mask':'Output · hold Space for original'):detail.editing_in_fiji?'Editing in Fiji':space||tool==='pan'?'Pan':tool==='erase'?'Erase entire stroke':tool==='select'?selectedStrokeIds.size+' selected · Shift-click to add/remove · Delete removes':draft.classes[selectedClass])}
+ function draw(){frame=0;const ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1,w=Math.round(canvasWidth*dpr),h=Math.round(canvasHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,canvasWidth,canvasHeight);if(!raw)return;ctx.translate(canvasWidth/2,canvasHeight/2);ctx.scale(view.scale,view.scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=view.scale<1;ctx.drawImage(raw,0,0);if(workspaceMode==='train'&&resultCanvas&&!maskPeeking&&$('show-result').checked&&!document.body.classList.contains('seg-focus')){ctx.save();ctx.globalAlpha=Number($('result-opacity').value)/100;ctx.drawImage(resultCanvas,0,0);ctx.restore()}if(workspaceMode==='train'&&$('show-strokes').checked){for(const stroke of [...draft.strokes,...(drag?.stroke?[drag.stroke]:[])]){if(!stroke.points.length)continue;ctx.beginPath();ctx.strokeStyle=colors[stroke.class_index%colors.length];ctx.lineWidth=displayStrokeWidth(stroke.stroke_width,view.scale,Number(strokeVisibility.value));ctx.lineCap='round';ctx.lineJoin='round';ctx.moveTo(...stroke.points[0]);for(const point of stroke.points.slice(1))ctx.lineTo(...point);if(['rectangle','oval','polygon','freehand','traced','composite'].includes((stroke.roi_type||'').toLowerCase())){ctx.closePath();ctx.save();ctx.globalAlpha=.2;ctx.fillStyle=ctx.strokeStyle;ctx.fill();ctx.restore()}if(selectedStrokeIds.has(stroke.id)){ctx.save();const width=ctx.lineWidth;ctx.strokeStyle='#11161d';ctx.lineWidth=width+4/view.scale;ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=width+2/view.scale;ctx.stroke();ctx.restore()}ctx.stroke()}}$('canvas-status').textContent=Math.round(view.scale*100)+'% · '+(workspaceMode==='output'?(maskPeeking?'Original · release Space to restore mask':'Output · hold Space for original'):detail.editing_in_fiji?'Editing in Fiji':space||tool==='pan'?'Pan':tool==='erase'?'Erase entire stroke':tool==='select'?selectedStrokeIds.size+' selected · Shift-click to add/remove · Delete removes':draft.classes[selectedClass])}
  function point(e){const r=canvas.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
  function bounded(p){return[Math.max(0,Math.min(raw.width-1,p[0])),Math.max(0,Math.min(raw.height-1,p[1]))]}
  canvas.onpointerdown=e=>{if(!raw||e.button!==0&&e.button!==1)return;canvas.focus();const p=point(e),wp=worldPoint(...p,view,canvasWidth,canvasHeight);if(workspaceMode==='output'||tool==='pan'||space||e.button===1){drag={last:p};canvas.setPointerCapture(e.pointerId);return}if(!editable())return;if(wp[0]<0||wp[1]<0||wp[0]>=raw.width||wp[1]>=raw.height)return;if(tool==='select'||tool==='erase'){const i=draft.strokes.findLastIndex(s=>hitStroke(wp,s,5/view.scale));if(tool==='select'){selectedStrokeIds=selectStrokes(selectedStrokeIds,i>=0?draft.strokes[i].id:null,e.shiftKey||e.metaKey||e.ctrlKey);selectionControls()}else if(i>=0){remember();draft.strokes.splice(i,1);classes();changed()}requestDraw();return}drag={scale:view.scale,stroke:{id:crypto.randomUUID(),class_index:selectedClass,stroke_width:Math.max(1,Math.min(128,Number($('stroke-width').value)||1)),roi_type:'Freeline',points:[bounded(wp)]}};canvas.setPointerCapture(e.pointerId);requestDraw()};
@@ -424,10 +428,10 @@
  $('study').onchange=guarded(()=>loadStudy($('study').value));for(const id of ['project','study-group','sample','condition'])$(id).onchange=guarded(async()=>{if(id==='project'||id==='study-group'){modelUI.closeInline();$('prediction-notice').hidden=true}populate();const loaded=await loadStudy($('study').value||$('study').options[1]?.value||'');if(loaded&&(id==='project'||id==='study-group')){setMode('prepare');await loadSourceImages()}});
  function setMode(mode){
   workspaceMode=mode;canvas.setAttribute('aria-label',mode==='train'?'Training image. Hold Space to pan. Shift-click selects multiple strokes. Delete removes selected strokes.':'Output image. Hold Space to show the original; release to restore the mask.');setMaskPeek(false);document.body.dataset.segmentationMode=mode;
-  $('editor').hidden=!['train','output'].includes(mode);$('comparison-panel').hidden=mode!=='compare';
+  $('editor').hidden=mode!=='train';$('comparison-panel').hidden=mode!=='compare';
   for(const [id,value]of[['tab-import','import'],['tab-prepare','prepare'],['tab-edit','train'],['tab-output','output'],['tab-compare','compare']])$(id).setAttribute('aria-pressed',String(mode===value));
   if(mode!=='prepare'||currentWorkflow()?.mode==='basic'||!sid)modelUI?.closeInline();
-  drag=null;space=false;renderBasic();requestDraw();if(mode==='compare')loadComparison().catch(fail);
+  drag=null;space=false;renderBasic();outputUI?.render();if(mode==='train'&&detail)renderVersions();requestDraw();if(mode==='compare')loadComparison().catch(fail);
   if(mode==='prepare'&&currentWorkflow()?.mode!=='basic'&&sid)modelUI?.open(true).catch(fail);
  }
  $('tab-import').onclick=()=>setMode('import');$('tab-prepare').onclick=()=>setMode('prepare');
@@ -470,7 +474,7 @@
   $('delete-study').disabled=!selectedStudy()||!config?.study_removal;$('deleted-studies-open').hidden=!(config?.deleted_studies||[]).some(w=>!$('project').value||w.project===$('project').value);
   if(basic)for(const id of ['sample','condition'])$(id).value='';
   else{$('train').textContent='Train';$('train').title='Train on this image’s current strokes and settings.'}
-  basicUI?.render();
+  basicUI?.render();outputUI?.render();
  }
  let deletingStudy=null;
  $('delete-study').onclick=()=>{deletingStudy=selectedStudy();if(!deletingStudy)return;$('delete-study-description').textContent='Remove “'+deletingStudy.name+'” from the study list?';$('delete-study-error').textContent='';$('delete-study-dialog').showModal()};
@@ -505,7 +509,8 @@
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
  imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=studyName();$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
- basicUI=SegmentationBasic.mount({context:()=>({config,sid,draft,workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,flush,refresh,openImage:loadStudy,setMode,models:()=>modelUI,requireFiji,fail});
+ basicUI=SegmentationBasic.mount({context:()=>({config:draft&&(dirty||draft.revision!==config.image_status?.[sid]?.training?.revision)?{...config,image_status:{...config.image_status,[sid]:{...config.image_status[sid],training:{...config.image_status[sid]?.training,strokes:draft.strokes.length,classes:draft.classes,counts:draft.classes.map((_,i)=>draft.strokes.filter(s=>s.class_index===i).length),settings:draft.settings,stroke_signature:'unsaved',pending:true}}}}:config,sid,draft,workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,flush,refresh,openImage:loadStudy,setMode,models:()=>modelUI,requireFiji,fail});
+ outputUI=SegmentationOutput.mount({host:$('output-grid-panel'),context:()=>({config,workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,fail,getCut:(image,version,phase)=>resultCuts[image+':'+version+':'+phase],setCut:(image,version,phase,cut)=>{resultCuts[image+':'+version+':'+phase]=cut;try{localStorage.setItem('tem-segmentation-cutoffs',JSON.stringify(resultCuts))}catch{}}});
  $('training-settings-toggle').addEventListener('click',event=>{if(currentWorkflow()?.mode==='basic'){event.preventDefault();basicUI.openSettings().catch(fail)}});
  comparisonUI=SegmentationCompare.mount({context:()=>({config,sid,detail,basic:currentWorkflow()?.mode==='basic'}),api,name:ref=>modelUI.name(ref),onChange:()=>loadComparison().catch(fail)});
  (async()=>{try{await refresh();if(!loadGeneration)saveStatus('Loading project settings…');await initialiseProjects();requireFiji();if(!loadGeneration){const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}setMode('prepare')}setInterval(()=>refresh().catch(fail),2000)}catch(e){if(!loadGeneration)saveStatus('Connection failed — reload to retry');fail(e)}})();

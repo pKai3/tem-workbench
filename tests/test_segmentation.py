@@ -759,7 +759,8 @@ class SegmentationTests(unittest.TestCase):
                 classifier_family=first['classifier_family']),'Existing training')
             reused=service.submit(self.sid,'train',{'label':'Renamed experiment'})
             self.assertTrue(reused['reused']);self.assertEqual(reused['version'],vid)
-            self.assertEqual(len(service.jobs),1)
+            self.assertEqual(len([j for j in service.jobs.values() if j['action']=='train']),1)
+            self.assertEqual(len([j for j in service.jobs.values() if j.get('purpose')=='training_review']),1, 'Reuse repairs a missing training overlay without retraining')
             forced=service.submit(self.sid,'train',{'force_retrain':True})
             self.assertTrue(forced['force_retrain']);service.jobs[forced['id']]['state']='complete'
             changed=service.submit(self.sid,'train',{'settings':{**draft['settings'],'seed':99}})
@@ -772,6 +773,43 @@ class SegmentationTests(unittest.TestCase):
             self.assertNotIn('reused',service.submit(self.sid,'train',{}))
             Image.fromarray(np.zeros((16,16),np.uint8)).save(self.store.folder(self.sid)/'source.tif')
             self.assertNotIn('reused',service.submit(self.sid,'train',{}))
+
+    def test_saved_multi_image_membership_drives_self_application(self):
+        other=self.store.create(self.root,'Training B',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        target=self.store.create(self.root,'Independent',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        ref=self.trained_fixture([{'image_id':self.sid},{'image_id':other['id']}])
+        for sid,expected in [(self.sid,True),(other['id'],True),(target['id'],False)]:
+            if sid==self.sid: vid=ref['version']
+            else:
+                vid,stage=self.store.stage(sid)
+                a=np.full((16,16),.7,np.float32)
+                Image.fromarray(a).save(stage/'probabilities.tif',save_all=True,append_images=[Image.fromarray(1-a)])
+                self.store.publish(sid,vid,stage,dict(classes=['Beta','Alpha'],settings=settings({}),model_ref=ref,probabilities='probabilities.tif'),'Apply')
+            provenance=self.store.result_provenance(sid,vid)
+            self.assertIs(provenance['self_applied'],expected)
+            self.assertEqual(provenance['training_image_ids'],[self.sid,other['id']])
+            draft=self.store.draft(sid);draft['strokes']=[];self.store.save_draft(sid,draft)
+            self.assertEqual(self.store.result_provenance(sid,vid),provenance)
+            if sid!=self.sid:
+                self.assertIs(self.store.output_summary(sid,vid)['self_applied'],expected)
+                meta=json.loads(self.store.mask_export(sid,vid,'Beta',70,'json')[0])
+                self.assertIs(meta['self_applied'],expected)
+                self.assertEqual(meta['model_ref'],ref)
+        unknown=self.prediction_fixture()
+        self.assertIsNone(self.store.result_provenance(self.sid,unknown['version'])['self_applied'])
+
+    def test_training_review_queues_every_input_but_reuses_existing_predictions(self):
+        ref=self.prediction_fixture()
+        other=self.store.create(self.root,'Second input',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            first=service._queue_training_review(ref,[self.sid,other['id']])
+            again=service._queue_training_review(ref,[self.sid,other['id']])
+        self.assertEqual(first[0]['reuse_reason'],'saved')
+        self.assertEqual(first[1]['purpose'],'training_review')
+        self.assertEqual(first[1]['model_ref'],ref)
+        self.assertEqual(again[1]['reuse_reason'],'active')
+        self.assertEqual(len(service.jobs),1)
 
     def test_fiji_without_weka_reports_plugin_setup(self):
         executable=self.root/'Fiji'/'fiji';executable.parent.mkdir();executable.touch()

@@ -202,6 +202,7 @@ class Classifiers:
                 predictions.append({'version': vid, 'model_ref': state.get('model_ref') or
                                     {'image': image['id'], 'version': vid}, 'label': state['label'],
                                     'self_trained': self_trained, 'classes': state['classes'],
+                                    **self.store.result_provenance(image['id'], vid, state),
                                     'model_sha256': state.get('file_sha256', {}).get(state.get('classifier'))})
         latest = predictions[-1] if predictions else None
         return {'assignment': assigned, 'latest_prediction': latest,

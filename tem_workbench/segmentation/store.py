@@ -381,12 +381,38 @@ class Store:
             _, state = self.version(sid, vid); scores = self.score(sid, vid, channel)
             hist = np.bincount(scores.ravel(), minlength=101)
             result.append({'id': vid, 'label': state['label'], 'classes': state['classes'], 'settings': state['settings'],
+                           **self.result_provenance(sid, vid, state),
                            'stroke_counts': {c: sum(t['class_index'] == i for t in state.get('traces', [])) for i, c in enumerate(state['classes'])},
                            'hist': hist.tolist(), 'score': base64.b64encode(png_bytes(scores)).decode(),
                            'model_sha256': state.get('file_sha256', {}).get('classifier.model'),
                            'training_signature': state.get('training_signature'), 'parent': state.get('parent')})
         return {'study': study, 'channel': channel, 'versions': result,
                 'raw': base64.b64encode((self.folder(sid) / 'source.png').read_bytes()).decode()}
+
+    def output_summary(self, sid, vid):
+        folder, state = self.version(sid, vid)
+        if not state.get('probabilities'): raise ValueError('This version has no saved output.')
+        channels = []
+        with Image.open(safe_file(folder, state['probabilities'])) as im:
+            for index, name in enumerate(state['classes']):
+                im.seek(index)
+                scores = np.floor(np.array(im, dtype=np.float64) * 100).astype(np.uint8)
+                channels.append({'name': name, 'hist': np.bincount(scores.ravel(), minlength=101).tolist()})
+        return {**self.result_provenance(sid, vid, state), 'channels': channels}
+
+    def result_provenance(self, sid, vid, state=None):
+        """Training membership belongs to the saved model, never the current plan."""
+        if state is None: _, state = self.version(sid, vid)
+        ref = state.get('model_ref') or {'image': sid, 'version': vid}
+        model = state
+        if state.get('model_ref'): _, model = self.version(ref['image'], ref['version'])
+        inputs = [i['image_id'] for i in model.get('training_images', [])]
+        known = bool(inputs)
+        if not known and model.get('model_training_status') == 'matches saved annotations and settings':
+            inputs = [ref['image']]; known = True
+        return {'model_ref': ref, 'training_image_ids': inputs,
+                'self_applied': sid in inputs if known else None,
+                'training_membership_known': known}
 
     def result(self, sid, vid):
         """Winner labels use float probabilities; preview scores retain exact integer cutoffs."""
@@ -404,7 +430,7 @@ class Store:
                 scores = np.floor(probability.astype(np.float64) * 100).astype(np.uint8)
                 channels.append({'name': name, 'hist': np.bincount(scores.ravel(), minlength=101).tolist(),
                                  'score': base64.b64encode(png_bytes(scores)).decode()})
-        return {'id': vid, 'label': state['label'], 'classes': state['classes'], 'channels': channels,
+        return {**self.result_provenance(sid, vid, state), 'id': vid, 'label': state['label'], 'classes': state['classes'], 'channels': channels,
                 'labels': base64.b64encode(png_bytes(labels)).decode(),
                 'class_counts': np.bincount(labels.ravel(), minlength=len(channels)).tolist()}
 
@@ -418,6 +444,7 @@ class Store:
                     selected_pixels=int(mask.sum()), selected_area_percent=float(mask.mean() * 100),
                     model_sha256=state.get('file_sha256', {}).get('classifier.model'),
                     rule='class_probability >= cutoff_percent / 100', scope='complete specimen ROI')
+        meta.update(self.result_provenance(sid, vid, state))
         if kind == 'json': return json.dumps(meta, indent=2).encode(), 'application/json'
         image = Image.fromarray(mask.astype(np.uint8) * 255)
         stream = io.BytesIO()

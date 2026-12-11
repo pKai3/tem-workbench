@@ -15,7 +15,7 @@ function fixture(){
   config:{sources:[{id:'p',name:'One'},{id:'q',name:'Two'}],studies:images,jobs:[],study_workflows:[],removed_images:[]},
   sid:'a',pendingStudyId:null,loadGeneration:0,refreshGeneration:0,detail:null,draft:null,raw:null,dirty:false,saving:null,saveTimer:0,editGeneration:0,
   undo:[],redo:[],selectedStrokeIds:new Set(),drag:null,viewer:null,comparisonEpoch:0,selectedClass:0,lastTrainingVersion:'',lastResultVersion:'',lastJobs:'[]',resultCuts:{},
-  sourceImages:[],modelUI:null,SegmentationModels:{trainingBadge:()=>null},
+  sourceImages:[],modelUI:null,outputUI:null,SegmentationModels:{trainingBadge:()=>null},
   currentWorkflow:()=>null,renderBasic(){},removedImages:()=>[],controls(){},resetResult(){},requestDraw(){},fillSettings(){},renderVersions(){},fit(){},renderJobs(){},setMode(){},
   localStorage:{setItem:(k,v)=>storage.set(k,v)},
   Image:class{decode(){const d=deferred();decodes.push({image:this,...d});return d.promise}},
