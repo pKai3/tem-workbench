@@ -56,6 +56,7 @@ from tem_workbench.aztec.browser import AztecBrowser
 from tem_workbench.figures import creator as figure_creator
 from tem_workbench.figures.index import FigureMetadataIndex
 from tem_workbench.figures.relocation import FigureSourceResolver
+from tem_workbench.segmentation.service import Segmentation
 
 from tem_workbench.paths import APP_ROOT as ROOT, RESOURCES
 # Capture at import: updating files must not relabel an already running backend.
@@ -114,6 +115,7 @@ class Workbench:
         self.pca = shared_spectra.SharedSpectra()
         self.component_batch = ComponentBatch(self)
         self.aztec = AztecBrowser()
+        self.segmentation = Segmentation(self)
         self.watch_stop = threading.Event()
         self.watch_thread = None
 
@@ -610,6 +612,8 @@ class Workbench:
             self.jobs[job_id]['cancel'] = True
 
     def close(self):
+        if getattr(self, 'segmentation', None):
+            self.segmentation.close()
         if getattr(self, 'figure_index', None):
             self.figure_index.stop()
         if getattr(self, 'repeat_regions', None):
@@ -1029,7 +1033,24 @@ def make_handler(app):
             try:
                 self.check_origin()
                 url=urlparse(self.path); query=parse_qs(url.query)
-                if url.path == '/workspace-state.js':
+                if url.path in ('/segmentation', '/segmentation.js', '/segmentation-viewer.js', '/segmentation.css'):
+                    name = 'segmentation.html' if url.path == '/segmentation' else url.path[1:]
+                    self.send((ROOT/'web'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
+                elif url.path == '/api/segmentation/status':
+                    self.send({**app.segmentation.status(), 'token': app.token,
+                               'sources': app.engine.sources, 'files': list(app.engine.file_rows.values())})
+                elif url.path == '/api/segmentation/study':
+                    self.send(app.segmentation.detail(query['study'][0]))
+                elif url.path == '/api/segmentation/image':
+                    self.send((app.segmentation.store.folder(query['study'][0])/'source.png').read_bytes(), 'image/png')
+                elif url.path == '/api/segmentation/export':
+                    data, mime = app.segmentation.store.mask_export(query['study'][0], query['version'][0],
+                        query['channel'][0], float(query['cutoff'][0]), query.get('kind',['tif'])[0], float(query.get('opacity',['.55'])[0]))
+                    self.send(data, mime)
+                elif url.path == '/api/segmentation/checkpoint':
+                    data = app.segmentation.export_checkpoint(query['study'][0], query['version'][0])
+                    self.send(data, 'application/zip')
+                elif url.path == '/workspace-state.js':
                     try:
                         saved = app.workspace.read()
                     except (ValueError, OSError) as exc:
@@ -1164,9 +1185,10 @@ def make_handler(app):
                 if self.headers.get('X-TEM-Token') != app.token:
                     self.send({'error': 'Reload the workbench to reconnect.'}, status=403); return
                 size=int(self.headers.get('Content-Length', 0))
+                segmentation_request = self.path.startswith('/api/segmentation/')
                 figure_recipe_request = self.path in ('/api/figures/render', '/api/figures/panel',
                                                      '/api/figures/estimate', '/api/figures/export')
-                limit = 256*1024*1024 if self.path in ('/api/export-spectrum', '/api/aztec/export') else (16*1024*1024 if figure_recipe_request or self.path in ('/api/workspace', '/api/repeat-regions/start', '/api/figures/reconnect') else 65536)
+                limit = 256*1024*1024 if self.path in ('/api/export-spectrum', '/api/aztec/export') else (16*1024*1024 if segmentation_request or figure_recipe_request or self.path in ('/api/workspace', '/api/repeat-regions/start', '/api/figures/reconnect') else 65536)
                 if size <= 0 or size > limit or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                     raise ValueError('Expected a small JSON request.')
                 body=json.loads(self.rfile.read(size))
@@ -1174,7 +1196,9 @@ def make_handler(app):
                     raise ValueError('Expected a JSON object.')
                 if self.path != '/api/diagnostics':
                     LOG.info('Action %s started: %s',self.path,diagnostics.request_details(body))
-                if self.path == '/api/diagnostics':
+                if segmentation_request:
+                    self.send(app.segmentation.api(self.path.rsplit('/', 1)[-1], body))
+                elif self.path == '/api/diagnostics':
                     self.send(diagnostics.browser_events(body))
                 elif self.path == '/api/workspace':
                     self.send(app.workspace.patch(body.get('records'), body.get('only_missing') is True))

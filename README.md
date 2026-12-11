@@ -10,6 +10,7 @@ The interface pairs real-space images with reciprocal-space previews and support
 
 ## Features
 
+- Draw and autosave phase-training strokes in **Segmentation**, open the same session in Fiji/Weka, and compare versioned model experiments with probability cutoffs, calibrated masks and portable HTML. See the [segmentation guide](docs/segmentation.md).
 - Move and resize a region to inspect its FFT, detected maxima and fitted crystal patterns.
 - Open calibrated direct-diffraction DM4 spot patterns, with editable beam centre, reciprocal calibration and exclusions.
 - Compare HCP, BCC and FCC candidates, including rejected fits and phase-independent geometry fits.

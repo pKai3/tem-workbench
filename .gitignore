@@ -36,3 +36,5 @@ outputs/
 
 /.tem-repeat-regions.json
 /.tem-repeat-regions.cache/
+/.tem-segmentation.json
+/.tem-segmentation-runtime/
