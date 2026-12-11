@@ -19,6 +19,17 @@
   function versions(){return families().flatMap(f=>f.versions.map((v,i)=>({...v,family:f,labelText:f.name+' · v'+(i+1)+' · '+v.label})))}
   function currentModel(){return versions().find(v=>key(v.ref)===versionKey)}
   function modelName(ref){return versions().find(v=>key(v.ref)===key(ref))?.labelText||'Saved classifier '+(ref?.version||'').slice(0,8)}
+  function badgeState(image){
+   const c=context(),saved=c.config.image_status?.[image.id]?.training||{};
+   return image.id===c.sid&&c.draft?{...saved,pending:c.draft.strokes.length>0&&(saved.pending||c.dirty)}:saved;
+  }
+  function badges(image){
+   const status=badgeState(image),out=[];
+   for(const [show,kind,text] of [[status.pending,'pending','Training annotations have not been used in a saved classifier.'],[status.saved_classifier,'trained',status.trained?'This image contributed to a saved classifier.':'A classifier was saved with this imported image; its original training inputs are unverified.']]){
+    if(!show)continue;const badge=node('span','T','seg-t-badge '+kind);badge.title=text;badge.setAttribute('aria-label',text);badge.tabIndex=0;out.push(badge);
+   }
+   return out;
+  }
   function predictionContext(image,ref){return 'Target: '+image.name+' ('+pathOf(image).slice(2).join(' / ')+') → Classifier: '+modelName(ref)}
   function options(el,rows,value){el.replaceChildren(...rows.map(([id,text])=>{const o=node('option',text);o.value=id;return o}));el.value=rows.some(r=>r[0]===value)?value:rows[0]?.[0]||''}
   function eligible(image){const {config,draft}=context(),t=config.image_status?.[image.id]?.training;return t?.strokes>0&&same(t.classes,draft?.classes)}
@@ -47,7 +58,7 @@
    const groupRow=(members,level,p,depth)=>{
     const tr=node('tr',undefined,'seg-group-row'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
     check.append(trainingCheck(members,p.at(-1)));name.style.paddingLeft=(8+depth*18)+'px';name.append(node('strong',p.at(-1)),node('small',members.length+(members.length===1?' image':' images')));
-    assignment.append(assignmentSelect(members[0],level,p));
+    assignment.append(assignmentSelect(members[0],level,p));if(config.assignment_origins?.[JSON.stringify(p)]==='automatic')assignment.append(node('small','Automatic first default'));
     const predict=button('Predict '+members.length+(members.length===1?' image':' images'),()=>predictImages(members));predict.title='Apply each image’s assigned classifier to '+p.at(-1);result.append(predict);tr.append(check,name,assignment,result);rows.push(tr);
    };
    if(!list.length){body.replaceChildren();return}
@@ -59,7 +70,7 @@
      for(const image of members){
       const status=config.image_status?.[image.id]||{},a=effective(image,config.assignments||{}),tr=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
       check.append(trainingCheck([image],image.name));name.style.paddingLeft='62px';name.append(button(image.name,async()=>{await openImage(image.id);dialog.close()}));
-      if(trained.has(image.id))name.append(node('span','Trained on','seg-training-badge'));
+      name.append(...badges(image));if(trained.has(image.id))name.append(node('small','Used by selected model'));
       if(!eligible(image))name.append(node('small',status.training?.strokes?'Different classes':'No strokes'));
       else name.append(node('small',status.training.strokes+' strokes · draft r'+status.training.revision));
       if(a?.level==='image'||overrideRows.has(image.id)){
@@ -67,7 +78,7 @@
       }else{
        assignment.append(node('span',a?modelName(a.ref):'No classifier'),node('small',a?'Inherited from '+a.level:''),button('Override…',()=>{overrideRows.add(image.id);renderTree()}));
       }
-      if(status.latest_prediction){result.append(node('span',modelName(status.latest_prediction.model_ref)),node('small',status.prediction_needed?'New prediction needed':'Saved result'));if(status.prediction_needed)result.classList.add('seg-needs-prediction')}
+      if(status.latest_prediction){result.append(node('span',modelName(status.latest_prediction.model_ref)),node('small',status.prediction_needed?'New prediction needed':status.predictions.length+' saved run'+(status.predictions.length===1?'':'s')+(status.latest_prediction.self_trained?' · trained & predicted here':'')));if(status.prediction_needed)result.classList.add('seg-needs-prediction')}
       else result.append(node('small','No prediction'));
       tr.append(check,name,assignment,result);rows.push(tr);
      }
@@ -84,7 +95,7 @@
    $('training-settings-summary').textContent=draft?draft.settings.trees+' trees · σ '+draft.settings.minimum_sigma+'–'+draft.settings.maximum_sigma+' px · '+draft.settings.enabled_features.length+' features':'';
   }
   function renderModel(){
-   const all=families();if(all.some(f=>f.id===pendingFamily)&&state().config.jobs.some(j=>j.id===pendingJob&&j.state==='complete')){familyId=pendingFamily;versionKey='';pendingFamily='';$('classifier-notice').textContent='Classifier version ready. Assign it to the desired groups.'}options($('classifier-family'),[['','New classifier…'],...all.map(f=>[f.id,f.name])],familyId);familyId=$('classifier-family').value;
+   const all=families();if(all.some(f=>f.id===pendingFamily)&&state().config.jobs.some(j=>j.id===pendingJob&&j.state==='complete')){familyId=pendingFamily;versionKey='';pendingFamily='';$('classifier-notice').textContent='Classifier ready. Unused conditions receive a default; existing assignments are kept.'}options($('classifier-family'),[['','New classifier…'],...all.map(f=>[f.id,f.name])],familyId);familyId=$('classifier-family').value;
    const family=all.find(f=>f.id===familyId),entries=versions().filter(v=>v.family.id===familyId);
    options($('classifier-version'),entries.slice().reverse().map(v=>[key(v.ref),v.labelText]),versionKey);versionKey=$('classifier-version').value;
    $('new-classifier-label').hidden=Boolean(family);$('classifier-version-label').hidden=!family;
@@ -104,7 +115,7 @@
    renderTree();renderTraining();
   }
   function render(force=false){
-   const c=context();$('classifiers-open').disabled=!c.image;
+   const c=context();$('image-training-status').replaceChildren(...(c.image?badges(c.image):[]));if(c.image){const status=badgeState(c.image),option=[...$('study').options].find(o=>o.value===c.sid);if(option)option.textContent=(status.pending?'🟡T ':'')+(status.saved_classifier?'🟢T ':'')+c.image.name+(c.image.field_label&&c.image.field_label!==c.image.name?' · '+c.image.field_label:'')} $('classifiers-open').disabled=!c.image;
    const a=c.image?effective(c.image,c.config.assignments||{}):null,status=c.config.image_status?.[c.sid];
    $('assigned-classifier').textContent=a?predictionContext(c.image,a.ref)+' · '+(a.level==='image'?'IMAGE OVERRIDE':'from '+a.level)+(status?.prediction_needed?' · prediction needed':''):'No assigned classifier';
    $('predict-assigned').title=a?predictionContext(c.image,a.ref):'Assign a classifier in Study & classifiers first.';
@@ -125,7 +136,7 @@
   $('train-selected-images').onclick=guard(async()=>{
    if(requireFiji())return;await flush();const {sid,draft}=context();
    const job=await api('run',{study:sid,action:'train',training_images:[...selected],classifier_id:familyId||undefined,classifier_name:$('new-classifier-name').value,settings:draft.settings,label:$('classifier-experiment').value||'Training '+new Date().toLocaleTimeString()});
-   pendingFamily=job.classifier_family.id;pendingJob=job.id;versionKey='';$('classifier-notice').textContent='Training queued. A new version will appear when finished. Assign that version to the desired groups.';await refresh();
+   pendingFamily=job.classifier_family.id;pendingJob=job.id;versionKey='';$('classifier-notice').textContent='Training queued. Unused conditions will receive this classifier; existing assignments stay pinned.';await refresh();
   });
   $('predict-assigned').onclick=guard(async()=>{const image=context().image;if(image)await predictImages([image])});
   $('classifier-export').onclick=guard(async()=>{const model=currentModel();if(!model)return;const r=await fetch('/api/segmentation/checkpoint?'+new URLSearchParams({study:model.ref.image,version:model.ref.version}));if(!r.ok)throw new Error((await r.json()).error);SegmentationViewer.download((model.family.name+'_'+model.label).replace(/[^\w.-]/g,'_')+'.zip',await r.blob())});

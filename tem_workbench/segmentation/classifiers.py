@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import copy
+import base64
 import json
 import uuid
+import zipfile
 
-from .store import digest, safe_file
+from .store import digest, safe_file, read_json, signature
 
 
 def group_path(image):
@@ -77,8 +79,86 @@ class Classifiers:
             assignments = self.store.index.setdefault('classifier_assignments', {})
             if ref: assignments[self.key(path)] = ref
             else: assignments.pop(self.key(path), None)
+            # An explicit "inherit" choice must not be filled again automatically.
+            self.store.index.setdefault('classifier_assignment_choices', {})[self.key(path)] = True
+            self.store.index.setdefault('classifier_assignment_origins', {}).pop(self.key(path), None)
             self.store.save_index()
         return self.effective(image)
+
+    def ensure_condition_defaults(self):
+        """Fill unused conditions once, preserving assignments and explicit inheritance."""
+        images = {i['id']: i for i in self.store.list() if not i.get('removed_from_study_at')}
+        candidates = sorted((v for f in self.catalog() for v in f['versions']),
+                            key=lambda v: v['saved_at'], reverse=True)
+        added = []
+        with self.store.lock:
+            previous = copy.deepcopy(self.store.index)
+            assignments = self.store.index.setdefault('classifier_assignments', {})
+            choices = self.store.index.get('classifier_assignment_choices', {})
+            for model in candidates:
+                targets = [i['image_id'] for i in model['training_images']] or [model['legacy_image']]
+                source = self.store.study(model['ref']['image'])
+                for sid in targets:
+                    image = images.get(sid)
+                    if not image or group_path(image)[:2] != group_path(source)[:2]: continue
+                    path = group_path(image); key = self.key(path)
+                    # Parent defaults are deliberate choices too. Image overrides remain independent.
+                    if choices.get(key) or any(assignments.get(self.key(path[:n])) for n in (2, 3, 4)): continue
+                    try: self.resolve(model['ref'])
+                    except (ValueError, OSError, KeyError): continue
+                    assignments[key] = copy.deepcopy(model['ref'])
+                    self.store.index.setdefault('classifier_assignment_origins', {})[key] = 'automatic'
+                    added.append(key)
+            if added:
+                try: self.store.save_index()
+                except Exception:
+                    self.store.index = previous
+                    raise
+        return added
+
+    @staticmethod
+    def _saved_strokes_match(folder, state, draft):
+        if state.get('classes') != draft['classes']: return False
+        if state.get('annotations'):
+            saved = read_json(safe_file(folder, state['annotations']))
+            return all(saved.get(k) == draft[k] for k in ('classes', 'strokes'))
+        # Imported Fiji sessions carry encoded ROIs, rather than annotation JSON.
+        traces = state.get('traces', [])
+        if not state.get('rois') or len(traces) != len(draft['strokes']): return False
+        with zipfile.ZipFile(safe_file(folder, state['rois'])) as rois:
+            saved = sorted((t['class_index'], max(1, t.get('stroke_width', 1)), rois.read(t['file'])) for t in traces)
+        current = sorted((s['class_index'], max(1, s.get('stroke_width', 1)), base64.b64decode(s.get('encoded_roi', ''))) for s in draft['strokes'])
+        return saved == current
+
+    def training_status(self, image, draft, catalog):
+        trained = False; associated = False; matched = False
+        current_signature = signature({k: draft[k] for k in ('classes', 'strokes')})
+        for family in catalog:
+            for model in family['versions']:
+                inputs = [i for i in model['training_images'] if i['image_id'] == image['id']]
+                if inputs:
+                    trained = True
+                    matched |= any(i.get('stroke_signature') == current_signature for i in inputs)
+                    if not matched and any(not i.get('stroke_signature') for i in inputs):
+                        folder, state = self.store.version(model['ref']['image'], model['ref']['version'])
+                        if state.get('training_inputs'):
+                            try:
+                                with zipfile.ZipFile(safe_file(folder, state['training_inputs'])) as archive:
+                                    for item in inputs:
+                                        saved = json.loads(archive.read(item['annotations']))
+                                        matched |= all(saved.get(k) == draft[k] for k in ('classes', 'strokes'))
+                            except (ValueError, OSError, KeyError, zipfile.BadZipFile): pass
+                elif model['legacy_image'] == image['id']:
+                    associated = True
+                    folder, state = self.store.version(image['id'], model['ref']['version'])
+                    verified = state.get('model_training_status') == 'matches saved annotations and settings'
+                    trained |= verified
+                    # Saved-only checkpoints do not establish that edits were trained.
+                    if verified or not state.get('annotations'):
+                        try: matched |= self._saved_strokes_match(folder, state, draft)
+                        except (ValueError, OSError, KeyError, zipfile.BadZipFile): pass
+        return {'trained': trained, 'saved_classifier': associated or trained,
+                'pending': bool(draft['strokes']) and not matched}
 
     def family(self, sid, family_id=None, name=''):
         image = self.store.study(sid)
@@ -97,8 +177,12 @@ class Classifiers:
         for vid in image['versions']:
             _, state = self.store.version(image['id'], vid)
             if state.get('probabilities'):
+                single = [i['image_id'] for i in state.get('training_images', [])] == [image['id']]
+                self_trained = not state.get('model_ref') and (single or
+                    not state.get('training_images') and state.get('model_training_status') == 'matches saved annotations and settings')
                 predictions.append({'version': vid, 'model_ref': state.get('model_ref') or
-                                    {'image': image['id'], 'version': vid}, 'label': state['label']})
+                                    {'image': image['id'], 'version': vid}, 'label': state['label'],
+                                    'self_trained': self_trained})
         latest = predictions[-1] if predictions else None
         return {'assignment': assigned, 'latest_prediction': latest,
                 'prediction_needed': bool(assigned and (not latest or latest['model_ref'] != assigned['ref'])),

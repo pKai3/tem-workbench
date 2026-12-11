@@ -28,7 +28,16 @@
  function applyTrainingPreset(current,key){return{...current,...structuredClone(trainingPresets[key].settings)}}
  function jobPresentation(job){return{busy:job.state==='running',active:['queued','running','editing'].includes(job.state),stage:job.state==='running'&&job.stage==='Queued'?'Starting Fiji':job.stage,value:job.state==='complete'?1:job.state==='running'?null:0}}
  function phaseOverlay(labels,scores,index,cutoff,palette){const out=new Uint8ClampedArray(labels.length*4);for(let i=0;i<labels.length;i++){if(index>=0&&scores[i]<cutoff)continue;const color=palette[index<0?labels[i]:index];out[i*4]=color[0];out[i*4+1]=color[1];out[i*4+2]=color[2];out[i*4+3]=255}return out}
- if(typeof module==='object')module.exports={segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,phaseOverlay};
+ function historyKind(v){
+  if(v.label?.startsWith('Imported')||v.imported_model_ref)return v.probabilities?'Imported result':'Imported session';
+  if(v.action==='predict'||v.model_ref&&v.probabilities)return 'Prediction';
+  const trained=v.action==='train'||!v.model_ref&&!['checkpoint','gui'].includes(v.action)&&(v.training_images?.length||v.model_training_status==='matches saved annotations and settings');
+  if(trained)return v.probabilities?'Training result':'Trained model';
+  if(v.probabilities)return 'Saved result';
+  return 'Saved strokes';
+ }
+ function historyLabel(v){return historyKind(v)+' · '+v.label}
+ if(typeof module==='object')module.exports={segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,phaseOverlay,historyKind,historyLabel};
  if(typeof document==='undefined')return;
  const $=id=>document.getElementById(id),colors=['#ff7a8a','#f3c969','#91a7ff','#d694ed','#71c8ff','#e2e6ee'];
  let config=null,sid='',detail=null,draft=null,raw=null,selectedClass=0,selectedStrokeIds=new Set(),tool='draw',space=false,drag=null;
@@ -53,7 +62,7 @@
  const guarded=fn=>async event=>{try{clearError();await fn(event)}catch(e){fail(e)}};
  const editable=()=>Boolean(draft&&raw&&!detail.editing_in_fiji&&!detail.decoding);
  function saveStatus(text){$('save-status').textContent=text;$('save-status').dataset.dirty=String(dirty)}
- function changed(){dirty=true;editGeneration++;saveStatus('Saving…');clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(fail),350)}
+ function changed(){dirty=true;editGeneration++;saveStatus('Saving…');modelUI?.render();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(fail),350)}
  async function flush(){
   clearTimeout(saveTimer);
   if(saving){await saving;if(dirty)return flush();return}
@@ -120,7 +129,7 @@
   choices('study-group','All studies',studies.map(groupName));if($('study-group').value)studies=studies.filter(study=>groupName(study)===$('study-group').value);
   choices('sample','All samples',studies.map(sampleName));if($('sample').value)studies=studies.filter(study=>sampleName(study)===$('sample').value);
   choices('condition','All conditions',studies.map(conditionName));if($('condition').value)studies=studies.filter(study=>conditionName(study)===$('condition').value);
-  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
+  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(config.image_status?.[study.id]?.training?.pending?'🟡T ':'' )+(config.image_status?.[study.id]?.training?.saved_classifier?'🟢T ':'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
   options($('source-image'),sourceImages.map(image=>[image.id,image.relative_path||image.name||image.path]),$('source-image').value);
   const removed=removedImages();$('removed-images-open').hidden=!removed.length;$('removed-images-open').textContent='Removed images ('+removed.length+')…';
  }
@@ -170,26 +179,23 @@
  function versionControls(){
   const v=selectedVersion(),ready=Boolean(v&&raw);
   $('saved-version').disabled=!detail?.versions.length;
-  $('restore-version').disabled=!ready||!editable();$('predict-version').disabled=!ready||!v?.classifier||Boolean(detail?.editing_in_fiji);$('export-version').disabled=!ready;
-  $('version-info').textContent=v?`${v.traces?.length||0} saved strokes · ${v.settings.trees} trees · σ ${v.settings.minimum_sigma}–${v.settings.maximum_sigma} · ${v.probabilities?'probabilities saved':v.model_training_status}`:'No saved versions';
+  $('restore-version').disabled=!ready||!editable();$('export-version').disabled=!ready;
+  $('version-info').textContent=v?`${v.traces?.length||0} saved strokes · ${v.settings.trees} trees · σ ${v.settings.minimum_sigma}–${v.settings.maximum_sigma} · ${v.probabilities?'probabilities saved':v.model_training_status}`:'No saved history yet';
   $('version-info').title=v?.classifier?'Classifier: '+modelUI.name(v.model_ref||{image:sid,version:v.id}):'';
-  const prediction=v?.classifier&&detail?modelUI.predictionContext(detail.study,v.model_ref||{image:sid,version:v.id}):'';
-  $('version-prediction-context').textContent=prediction;$('version-prediction-context').hidden=!prediction;$('predict-version').title=prediction||'Select a saved version containing a trained classifier.';
  }
  function renderVersions(preferredVersion){
   const versions=detail?.versions||[];
-  options($('saved-version'),versions.slice().reverse().map(v=>[v.id,v.label]),preferredVersion||versions.at(-1)?.id);versionControls();loadResult().catch(fail);
-  const predicted=versions.filter(v=>v.probabilities),rows=predicted.map(v=>[v.id,v.label]);
+  options($('saved-version'),versions.slice().reverse().map(v=>[v.id,historyLabel(v)]),preferredVersion||versions.at(-1)?.id);versionControls();loadResult().catch(fail);
+  const predicted=versions.filter(v=>v.probabilities),rows=predicted.map(v=>[v.id,historyLabel(v)]);
   options($('baseline'),rows,$('baseline').value||rows[0]?.[0]);options($('trial'),rows,$('trial').value||rows.at(-1)?.[0]);
   fillChannels();$('compare').disabled=!predicted.length;
  }
  $('saved-version').onchange=guarded(async()=>{versionControls();await loadResult()});
  $('restore-version').onclick=guarded(async()=>{const version=selectedVersion();if(!version)return;await flush();await api('restore',{study:sid,version:version.id});await loadStudy(sid,version.id)});
- $('predict-version').onclick=guarded(async()=>{const version=selectedVersion();if(!version||requireFiji())return;await api('run',{study:sid,action:'predict',version:version.id,label:version.label+' · prediction'});await refresh()});
  $('export-version').onclick=guarded(()=>{const version=selectedVersion();if(version)return downloadUrl('/api/segmentation/checkpoint?'+new URLSearchParams({study:sid,version:version.id}),version.label.replace(/[^\w.-]/g,'_')+'.zip')});
  function resetResult(message=''){resultEpoch++;cancelAnimationFrame(resultFrame);resultFrame=0;resultData=null;resultCanvas=null;$('result-controls').hidden=true;$('result-loading').hidden=true;$('result-legend').replaceChildren();$('result-status').textContent=message;requestDraw()}
  async function loadResult(){
-  const version=selectedVersion();resetResult(version&&!version.probabilities?'This saved version has no probability maps. Choose Predict to create them.':'');
+  const version=selectedVersion();resetResult(version&&!version.probabilities?'This history entry has no results. Use Apply classifier to create them.':'');
   if(!version?.probabilities)return;const epoch=resultEpoch,study=sid;$('result-loading').hidden=false;
   try{
    const data=await api('result',{study,version:version.id});
@@ -321,7 +327,7 @@
  function previewCrop(){if(!preparedSource)return;const values=$('crop').value.trim()?$('crop').value.split(/[\s,]+/).map(Number):preparedSource.roi,[x,y,w,h]=values,source=preparedSource.inspection,box=$('preparation-crop');const valid=values.length===4&&values.every(Number.isFinite)&&x>=0&&y>=0&&w>=2&&h>=2&&x+w<=source.width&&y+h<=source.height;box.hidden=!valid;if(valid){box.style.left=100*x/source.width+'%';box.style.top=100*y/source.height+'%';box.style.width=100*w/source.width+'%';box.style.height=100*h/source.height+'%'}}
  $('prepare-source').onchange=prepareSource;$('source-image').onchange=()=>{if($('prepare-source').checked)prepareSource();else resetPreparation()};$('crop').oninput=previewCrop;
  $('preparation-units').onchange=()=>{$('preparation-scale-label').hidden=$('preparation-units').value==='pixel'};
- $('new-study').onclick=guarded(()=>imageImporter.open('single'));
+ $('new-study').onclick=guarded(()=>imageImporter.open('batch'));
  $('browse-source-image').onclick=guarded(()=>imageImporter.open('single'));
  $('import-sample-folder').onclick=guarded(()=>imageImporter.open('folder'));
  $('import-session').onclick=()=>{if(requireFiji())return;$('import-study-group').value=$('study-group').value;$('import-condition').value=$('condition').value;$('import-sample').value=$('sample').value;samplePickers['import-sample'].refresh();$('import-dialog').showModal()};
@@ -336,7 +342,7 @@
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:$('project').value||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
- imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:$('project').value,study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
- modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
+ imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:$('project').value,study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
+ modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
  (async()=>{try{await refresh();await initialiseProjects();requireFiji();const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}setInterval(()=>refresh().catch(fail),2000)}catch(e){fail(e)}})();
 })();

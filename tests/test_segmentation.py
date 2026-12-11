@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from tem_workbench.segmentation.store import Store, settings, atomic_json, annotations, validate_calibration
+from tem_workbench.segmentation.store import Store, settings, atomic_json, annotations, validate_calibration, signature
 from tem_workbench.segmentation.service import Segmentation
 from tem_workbench.segmentation.classifiers import Classifiers, group_path
 
@@ -238,6 +238,80 @@ class SegmentationTests(unittest.TestCase):
         catalog=models.catalog();self.assertEqual(len(catalog),1)
         self.assertEqual(catalog[0]['versions'][0]['training_images'],[],'Do not invent training evidence for imported models')
 
+    def trained_fixture(self, inputs=None):
+        draft = self.store.draft(self.sid)
+        vid, stage = self.store.stage(self.sid)
+        (stage / 'classifier.model').write_bytes(b'trained model')
+        atomic_json(stage / 'annotations.json', draft)
+        state = dict(classes=draft['classes'], settings=draft['settings'], classifier='classifier.model',
+                     annotations='annotations.json', probabilities='probabilities.tif',
+                     model_training_status='matches saved annotations and settings')
+        if inputs is not None: state['training_images'] = inputs
+        self.store.publish(self.sid, vid, stage, state, 'Trained fixture')
+        return {'image': self.sid, 'version': vid}
+
+    def test_first_condition_default_is_pinned_and_explicit_inheritance_is_respected(self):
+        self.store.organize(self.sid, dict(study_group='Study', sample='A', condition='6k'))
+        model = self.model_fixture(); models = Classifiers(self.store)
+        self.assertEqual(len(models.ensure_condition_defaults()), 1)
+        self.assertEqual(models.effective(self.store.study(self.sid)), {'level':'condition','ref':model})
+        self.model_fixture()
+        self.assertEqual(models.ensure_condition_defaults(), [])
+        self.assertEqual(models.effective(self.store.study(self.sid))['ref'], model)
+        models.assign(self.sid, 'condition', None)
+        restarted = Classifiers(Store(self.root / '.tem-paths.json'))
+        self.assertEqual(restarted.ensure_condition_defaults(), [])
+        self.assertIsNone(restarted.effective(self.store.study(self.sid)))
+
+    def test_defaults_preserve_parent_assignment_and_removed_images(self):
+        model = self.model_fixture(); models = Classifiers(self.store)
+        models.assign(self.sid, 'study', model)
+        self.assertEqual(models.ensure_condition_defaults(), [])
+        self.assertEqual(models.effective(self.store.study(self.sid))['level'], 'study')
+        models.assign(self.sid, 'study', None)
+        self.store.set_removed(self.sid, True)
+        self.assertEqual(models.ensure_condition_defaults(), [])
+
+    def test_pooled_training_badges_defaults_and_self_prediction(self):
+        self.store.organize(self.sid, dict(study_group='Study', sample='A', condition='6k'))
+        other=self.store.create(self.root,'Other',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        self.store.organize(other['id'],dict(study_group='Study', sample='A', condition='2k'))
+        inputs=[]
+        for sid in (self.sid,other['id']):
+            draft=self.store.draft(sid)
+            draft['strokes']=[dict(id='line',class_index=0,points=[[1,1],[2,2]],stroke_width=1)]
+            draft=self.store.save_draft(sid,draft)
+            inputs.append(dict(image_id=sid,stroke_signature=signature({k:draft[k] for k in ('classes','strokes')})))
+        ref=self.trained_fixture(inputs); models=Classifiers(self.store)
+        self.assertFalse(models.image_status(self.store.study(self.sid))['latest_prediction']['self_trained'])
+        self.assertEqual(len(models.ensure_condition_defaults()),2)
+        for sid in (self.sid,other['id']):
+            image=self.store.study(sid); draft=self.store.draft(sid)
+            self.assertEqual(models.effective(image)['ref'],ref)
+            self.assertEqual(models.training_status(image,draft,models.catalog()),
+                             dict(trained=True,saved_classifier=True,pending=False))
+        draft=self.store.draft(other['id']); draft['strokes'][0]['class_index']=1
+        self.assertTrue(models.training_status(other,draft,models.catalog())['pending'])
+        draft['strokes']=[]
+        self.assertEqual(models.training_status(other,draft,models.catalog()),
+                         dict(trained=True,saved_classifier=True,pending=False))
+        self.assertEqual(models.image_status(other)['predictions'],[])
+        # A single-image training result already IS a saved run; no extra prediction is needed.
+        self.trained_fixture([inputs[0]])
+        result=models.image_status(self.store.study(self.sid))
+        self.assertEqual(len(result['predictions']),2)
+        self.assertTrue(result['latest_prediction']['self_trained'])
+
+    def test_prediction_target_does_not_get_training_badge(self):
+        other=self.store.create(self.root,'Other',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        model=self.model_fixture();vid,stage=self.store.stage(other['id'])
+        (stage/'classifier.model').write_bytes(b'model copy')
+        self.store.publish(other['id'],vid,stage,dict(classes=['Beta','Alpha'],settings=settings({}),
+            classifier='classifier.model',model_ref=model,probabilities='probabilities.tif'),'Prediction')
+        models=Classifiers(self.store)
+        self.assertEqual(models.training_status(other,self.store.draft(other['id']),models.catalog()),
+                         dict(trained=False,saved_classifier=False,pending=False))
+
     def test_remove_restore_keeps_artifacts_groups_and_shared_classifier_references(self):
         self.store.organize(self.sid, dict(study_group='Study',sample='A',condition='6k'))
         model = self.model_fixture()
@@ -380,6 +454,20 @@ class SegmentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'outside this folder'):service.folder_plan({'folder':str(root/'Sample'),'file_ids':[outside]})
         with self.assertRaisesRegex(ValueError,'from this project'):service.folder_plan({'folder':str(self.root)})
         self.assertEqual(len(service.store.list()),1,'Previewing must not create segmentation images')
+
+    def test_image_browser_membership_reports_study_and_removed_state(self):
+        source=self.root/'browser.tif';Image.fromarray(np.zeros((16,16),np.uint8)).save(source)
+        image=self.store.create(self.root,'Browser image',np.zeros((16,16),np.uint8),self.study['calibration'],
+                                {'path':str(source),'project_id':'project'},['Beta','Alpha'])
+        self.store.organize(image['id'],dict(study_group='Study',sample='A',condition='6k'))
+        sources=[{'id':'project','name':'Project','path':str(self.root)}]
+        app=SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=SimpleNamespace(files={},sources=sources),
+            figure_listing=lambda body:{'images':[dict(path=str(source),name=source.name)]})
+        service=Segmentation(app)
+        membership=service.images({})['images'][0]['study_memberships'][0]
+        self.assertEqual(membership,dict(id=image['id'],study='Study',sample='A',condition='6k',project='project',removed=False))
+        service.remove_image(image['id'])
+        self.assertTrue(service.images({})['images'][0]['study_memberships'][0]['removed'])
 
     def test_folder_import_retry_keeps_existing_strokes_and_detects_changed_source(self):
         source=self.root/'batch.tif';Image.fromarray(np.full((32,32),100,np.uint8)).save(source)

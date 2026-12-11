@@ -27,3 +27,9 @@
 .seg-removal-notice{position:fixed;bottom:18px;left:18px;z-index:90;display:flex;align-items:center;gap:12px;padding:12px 16px;max-width:calc(100vw - 36px);background:var(--seg-card);border:1px solid var(--seg-line);border-radius:10px;box-shadow:0 8px 28px #0006}.seg-removed-row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--seg-line)}#removed-images-dialog{width:min(800px,94vw)}#field-error,#removed-images-error{color:#ffb4b4}#field-error:empty,#removed-images-error:empty{display:none}.seg-sample-control select{min-width:150px}.seg-sample-control input{margin-top:5px}
 
 .seg-prediction-context{max-width:420px;overflow-wrap:anywhere}#assigned-classifier{max-width:600px;overflow-wrap:anywhere;white-space:normal;overflow:visible;text-overflow:clip}
+
+.seg-t-badge{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:19px;box-sizing:border-box;border-radius:4px;font-weight:800;font-size:12px;margin:0 3px;border:1px solid currentColor}.seg-t-badge.pending{background:#f3c969;color:#302500}.seg-t-badge.trained{background:#79d69f;color:#102c1b}.seg-training-status,.seg-badge-legend{display:inline-flex;align-items:center;gap:5px}.seg-badge-legend{font-size:12px;margin:0 0 10px;color:var(--seg-muted)}
+
+.seg-history-label{display:flex;align-items:center;gap:10px}.seg-membership-badge{display:block;padding:4px 7px;border:1px solid #79d69f;border-radius:4px;color:#a8e8bd;font-size:11px;font-weight:600}.seg-membership-detail{white-space:normal;overflow-wrap:anywhere}#seg-browser-grid [aria-disabled=true]{opacity:.75;cursor:default}#seg-browser-grid .seg-membership-detail{max-height:none;white-space:normal}.seg-import-table .seg-condition-conflict{color:#f3c969}
+
+.seg-focus .seg-version-picker{display:none!important}

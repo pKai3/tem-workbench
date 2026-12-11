@@ -46,6 +46,7 @@ class Segmentation:
                     atomic_json(p, job)
                 self.jobs[job['id']] = job
                 self._recover_gui(job)
+        self.classifiers.ensure_condition_defaults()
 
     def _recover_gui(self, job):
         path = self.root / job['id'] / 'output' / 'gui_annotations.json'
@@ -93,10 +94,12 @@ class Segmentation:
     def status(self):
         with self.lock:
             images = self.store.list()
+            catalog = self.classifiers.catalog()
             image_status = {s['id']: self.classifiers.image_status(s) for s in images}
             for image in images:
                 draft = self.store.draft(image['id'])
                 image_status[image['id']]['training'] = {
+                    **self.classifiers.training_status(image, draft, catalog),
                     'classes': draft['classes'], 'revision': draft['revision'],
                     'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
                     'strokes': len(draft['strokes']),
@@ -104,8 +107,9 @@ class Segmentation:
             return {'runtime': self.configuration(), 'image_removal': True,
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
-                    'classifiers': self.classifiers.catalog(),
+                    'classifiers': catalog,
                     'assignments': copy.deepcopy(self.store.index.get('classifier_assignments', {})),
+                    'assignment_origins': copy.deepcopy(self.store.index.get('classifier_assignment_origins', {})),
                     'image_status': image_status,
                     'jobs': copy.deepcopy(list(self.jobs.values())[-100:]), 'active': self.active,
                     'features': FEATURES}
@@ -136,12 +140,18 @@ class Segmentation:
         listing = self.app.figure_listing({'project': body.get('project')})
         engine_ids = {str(Path(path).resolve()): key for key, path in self.app.engine.files.items()}
         rows, folders = [], set()
+        existing = self.store.list()
         roots = [Path(r['path']).expanduser().resolve() for r in source_roots(self.app.engine.sources)]
         for item in listing['images']:
             path = str(Path(item['path']).resolve())
             key = engine_ids.get(path) or 'figure-' + hashlib.sha256(path.encode()).hexdigest()[:24]
             parent = Path(path).parent
             row = {**item, 'id': key, 'parent_folder': str(parent), 'requires_preparation': key not in self.app.engine.files}
+            row['study_memberships'] = [dict(id=i['id'], study=i.get('study_group') or 'Ungrouped',
+                sample=i.get('sample') or 'Unassigned', condition=i.get('condition') or 'Unspecified',
+                project=i['source'].get('project_id') or i['source'].get('source_id') or '',
+                removed=bool(i.get('removed_from_study_at'))) for i in existing
+                if i['source'].get('path') and str(Path(i['source']['path']).resolve()) == path]
             self.image_sources[key] = row; rows.append(row)
             for folder in [parent, *parent.parents]:
                 if not any(folder.is_relative_to(root) for root in roots): break
@@ -457,7 +467,7 @@ class Segmentation:
             state = read_json(output / 'session.json'); study = self.store.study(job['study'])
             if state.get('probabilities'):
                 self.store.check_probabilities(output / state['probabilities'], state['classes'], (study['height'], study['width']))
-            state['parent'] = job.get('parent'); state['job'] = job['id']
+            state['parent'] = job.get('parent'); state['job'] = job['id']; state['action'] = job['action']
             if job.get('classifier_family'):
                 state.update(classifier_family=job['classifier_family'], training_images=job['training_images'],
                              training_inputs='training_inputs.zip', model_training_status='matches saved multi-image training snapshots')
@@ -472,6 +482,7 @@ class Segmentation:
                 if job['action'] == 'gui' or draft['revision'] == job['draft_revision']:
                     self.store.save_draft(job['study'], {**draft, 'parent_version': vid})
             except Exception: shutil.rmtree(stage, ignore_errors=True); raise
+        self.classifiers.ensure_condition_defaults()
         job['state'] = 'complete'; job['stage'] = 'Complete'
 
     @staticmethod
@@ -527,9 +538,15 @@ class Segmentation:
                     self.store.save_index()
             return self.configuration()
         if action == 'configure': return self.configure(body)
-        if action == 'organize': return self.store.organize(sid, body)
+        if action == 'organize':
+            image = self.store.organize(sid, body)
+            self.classifiers.ensure_condition_defaults()
+            return image
         if action == 'remove-image': return self.remove_image(sid)
-        if action == 'restore-image': return self.store.set_removed(sid, False)
+        if action == 'restore-image':
+            image = self.store.set_removed(sid, False)
+            self.classifiers.ensure_condition_defaults()
+            return image
         if action == 'assign': return self.classifiers.assign(sid, body['level'], body.get('model_ref'))
         if action == 'images': return self.images(body)
         if action == 'folder-plan': return self.folder_plan(body)
