@@ -4,6 +4,8 @@ Last updated: 11 December 2026
 
 ## Fiji segmentation workspace — approved and implemented locally 11 December 2026
 
+Implementation: `5532945` on `codex/fiji-segmentation`; available in the local development build, not yet a packaged release.
+
 The user approved a reusable Segmentation workspace within TEM Workbench that controls the installed Fiji/Weka environment to manage editable training sessions and compare model experiments. Implementation was explicitly requested on 11 December. The user then expanded the design: Workbench is the primary stroke editor, with smooth pan/zoom, class selection, undo/redo and autosave. Open in Fiji remains available, with bidirectional stroke transfer. The local implementation is complete. The three 6k baselines and the open Ti–3Fe 2k native session are imported, with separate training and probability maps per acquisition.
 
 ### First-version scope
