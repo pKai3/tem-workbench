@@ -20,6 +20,7 @@ from PIL import Image
 from .store import (Store, FEATURES, atomic_json, read_json, settings, signature,
                     safe_file, annotations, digest)
 from .classifiers import Classifiers, group_path
+from .workflows import Workflows
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -28,6 +29,7 @@ class Segmentation:
     def __init__(self, app):
         self.app = app
         self.store = Store(app.config_path)
+        self.workflows = Workflows(self.store)
         self.classifiers = Classifiers(self.store)
         self.root = Path(app.config_path).with_name('.tem-segmentation-runtime')
         self.lock = threading.RLock()
@@ -104,7 +106,9 @@ class Segmentation:
                     'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
-            return {'runtime': self.configuration(), 'image_removal': True,
+            return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
+                    'saved_version_actions': True,
+                    'study_workflows': self.workflows.records(), 'basic_studies': True,
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
                     'classifiers': catalog,
@@ -120,11 +124,73 @@ class Segmentation:
             editing = any(j['study'] == sid and j['action'] == 'gui' and j['state'] in ('queued', 'running', 'editing') for j in self.jobs.values())
             decoding = any(j['study'] == sid and j['action'] == 'decode' and j['state'] in ('queued', 'running') for j in self.jobs.values())
         return {'study': study, 'draft': self.store.draft(sid), 'editing_in_fiji': editing, 'decoding': decoding,
-                'versions': [self.store.version(sid, vid)[1] for vid in study['versions']]}
+                'versions': [self.store.version(sid, vid)[1] for vid in study['versions']],
+                'deleted_versions': [{'id': vid, 'label': self.store.version(sid, vid)[1]['label']}
+                                     for vid in study.get('deleted_versions', {})]}
+
+    def delete_version(self, sid, vid):
+        with self.lock, self.store.lock:
+            ref = {'image': sid, 'version': vid}
+            if any(w.get('mode') == 'basic' and w.get('model_ref') == ref for w in self.workflows.records()):
+                raise ValueError('This is the Basic study’s current classifier. Train a replacement before deleting it.')
+            for path, assigned in self.store.index.get('classifier_assignments', {}).items():
+                if assigned == ref:
+                    scope = json.loads(path)
+                    raise ValueError('This classifier is assigned to ' + ' / '.join(scope[1:4]) +
+                                     '. Choose another classifier or inheritance before deleting it.')
+            for image in self.store.list():
+                for version in image['versions']:
+                    _, saved = self.store.version(image['id'], version)
+                    if saved.get('model_ref') == ref:
+                        raise ValueError('Used by saved version “' + saved['label'] + '” on ' + image['name'] +
+                                         '. Delete that result first to remove this classifier version.')
+            if any(j['state'] in ('queued', 'running', 'editing') and
+                   (j['study'] == sid or j.get('model_ref') == ref) for j in self.jobs.values()):
+                raise ValueError('Finish or cancel Fiji work using this image or classifier before deleting the version.')
+            return self.store.set_version_deleted(sid, vid, True)
+
+    def restore_deleted_version(self, sid, vid):
+        with self.lock, self.store.lock:
+            _, state = self.store.version(sid, vid)
+            ref = state.get('model_ref')
+            if ref and ref['version'] not in self.store.study(ref['image'])['versions']:
+                raise ValueError('Restore this result’s source classifier version first: ' +
+                                 self.store.version(ref['image'], ref['version'])[1]['label'])
+            return self.store.set_version_deleted(sid, vid, False)
 
     def save_draft(self, sid, body):
         if self.detail(sid)['editing_in_fiji']: raise ValueError('Return from Fiji before editing strokes in Workbench.')
         return self.store.save_draft(sid, body)
+
+    def version_draft_state(self, sid, vid):
+        study = self.store.active_study(sid)
+        if vid not in study['versions']: raise ValueError('Restore this deleted version before using it.')
+        folder, state = self.store.version(sid, vid)
+        saved = self.version_annotations(sid, vid, folder, state)
+        if saved is None: return {'matches': False}
+        draft = self.store.draft(sid)
+        def content(data):
+            # Fiji encodes ROIs, groups them by class and rounds coordinates to float32.
+            # None of those serialization changes is a new drawing edit.
+            strokes = []
+            for stroke in sorted(data['strokes'], key=lambda s: s['id']):
+                kind = str(stroke.get('roi_type', 'Freeline')).lower().replace(' ', '').replace('-', '')
+                item = {k: stroke[k] for k in ('id', 'class_index')}
+                item.update(points=np.asarray(stroke['points'], dtype=np.float32).tolist(),
+                            stroke_width=float(np.float32(stroke.get('stroke_width', 1))), roi_type=kind)
+                if kind in ('composite', 'shape'): item['encoded_roi'] = stroke.get('encoded_roi')
+                strokes.append(item)
+            return {'classes': data['classes'], 'strokes': strokes,
+                    'settings': settings(data.get('settings') or state['settings'])}
+        return {'matches': signature(content(draft)) == signature(content(saved))}
+
+    def version_annotations(self, sid, vid, folder, state):
+        if state.get('annotations'): return read_json(safe_file(folder, state['annotations']))
+        for job in reversed(list(self.jobs.values())):
+            if job['study'] == sid and job.get('parent') == vid and job['action'] == 'decode' and job['state'] == 'complete':
+                path = self.root / job['id'] / 'output' / 'annotations.json'
+                if path.is_file(): return {**read_json(path), 'settings': state['settings']}
+        return None
 
     def remove_image(self, sid):
         with self.lock:
@@ -319,7 +385,15 @@ class Segmentation:
             if action not in ('decode', 'gui') and self.detail(sid)['editing_in_fiji']:
                 raise ValueError('Save and return from Fiji before queuing an experiment.')
             parent = body.get('version') or draft.get('parent_version')
+            if parent in study.get('deleted_versions', {}):
+                if body.get('version'): raise ValueError('Restore this deleted version before using it.')
+                parent = study['versions'][-1] if study['versions'] else None
             session, state = self.store.version(sid, parent) if parent else (None, None)
+            saved_gui = action == 'gui' and body.get('use_saved_version') is True
+            if saved_gui:
+                if not state: raise ValueError('Choose a saved version to open in Fiji.')
+                if not self.version_draft_state(sid, parent)['matches']:
+                    raise ValueError('Save a new version or restore the selected version before opening it in Fiji.')
             model_session, model_state = session, state
             model_ref = body.get('model_ref') if action == 'predict' else None
             if model_ref:
@@ -327,7 +401,7 @@ class Segmentation:
                 if group_path(self.store.study(model_ref['image']))[:2] != group_path(study)[:2]:
                     raise ValueError('Choose a classifier in this study.')
             seen = set()
-            while model_state and not model_state.get('classifier') and model_state.get('parent') not in seen:
+            while not saved_gui and model_state and not model_state.get('classifier') and model_state.get('parent') not in seen:
                 ancestor = model_state.get('parent')
                 if not ancestor: break
                 seen.add(ancestor)
@@ -336,6 +410,8 @@ class Segmentation:
             training = []
             if action == 'train':
                 selected = body.get('training_images', [sid])
+                if self.workflows.get(study).get('mode') == 'basic' and selected != [sid]:
+                    raise ValueError('Basic studies train on one image. Promote a copy to Advanced for pooled training.')
                 if not isinstance(selected, list) or not selected or len(selected) > 100 or len(set(selected)) != len(selected):
                     raise ValueError('Select 1–100 distinct training images.')
                 for image_id in selected:
@@ -353,6 +429,7 @@ class Segmentation:
                 counts = [sum(s['class_index'] == c for _, data in training for s in data['strokes']) for c in range(len(draft['classes']))]
                 if not all(counts): raise ValueError('Add at least one stroke to every class before training.')
             cfg = settings(body.get('settings') or draft['settings'])
+            if saved_gui: cfg = settings(state['settings'])
             if action == 'predict':
                 prediction_state = model_state if model_ref else state
                 if not prediction_state.get('classifier'): raise ValueError('Choose a trained classifier.')
@@ -361,6 +438,7 @@ class Segmentation:
             jobfolder = self.root / job_id; jobfolder.mkdir(parents=True)
             output = jobfolder / 'output'; output.mkdir()
             frozen = {**draft, 'settings': cfg}
+            if saved_gui: frozen = {**self.version_annotations(sid, parent, session, state), 'settings': cfg}
             # Prediction never copies the model's source-image ROIs onto another image.
             if model_ref and frozen['classes'] != model_state['classes']:
                 frozen = {**frozen, 'classes': model_state['classes'], 'strokes': []}
@@ -478,6 +556,7 @@ class Segmentation:
                 for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities', 'training_inputs'):
                     if state.get(key): shutil.copy2(safe_file(output, state[key]), stage / state[key])
                 self.store.publish(job['study'], vid, stage, state, job['label']); job['version'] = vid
+                if job['action'] == 'train': self.workflows.trained(study, {'image': job['study'], 'version': vid})
                 draft = self.store.draft(job['study'])
                 if job['action'] == 'gui' or draft['revision'] == job['draft_revision']:
                     self.store.save_draft(job['study'], {**draft, 'parent_version': vid})
@@ -514,9 +593,40 @@ class Segmentation:
         folder, state = self.store.version(sid, vid)
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
-            for name in ['session.json', *state.get('file_sha256', {})]:
+            archive.writestr('session.json', json.dumps(state, indent=2))
+            for name in state.get('file_sha256', {}):
                 archive.write(safe_file(folder, name), name)
         return stream.getvalue()
+
+    def compare_items(self, items, channel, mode):
+        if not isinstance(items, list) or not 2 <= len(items) <= 4:
+            raise ValueError('Choose two, three or four results.')
+        images = [self.store.active_study(item['image']) for item in items]
+        if any(group_path(s)[:2] != group_path(images[0])[:2] for s in images):
+            raise ValueError('Choose images from the same study.')
+        if mode not in ('same', 'different'): raise ValueError('Choose a comparison mode.')
+        if mode == 'same' and len({s['id'] for s in images}) != 1:
+            raise ValueError('Same-image comparison requires one image.')
+        if mode == 'different' and len({s['id'] for s in images}) != len(items):
+            raise ValueError('Choose a different image in every panel.')
+        if len({(item['image'], item['version']) for item in items}) != len(items):
+            raise ValueError('Choose distinct results for each panel.')
+        catalog = self.classifiers.catalog(); entries = []
+        for item, image in zip(items, images):
+            if item['version'] not in image['versions']: raise ValueError('This result has been deleted.')
+            result = self.store.comparison(item['image'], [item['version']], channel)
+            _, saved = self.store.version(item['image'], item['version'])
+            ref = saved.get('model_ref') or item
+            model = next(((f, v) for f in catalog for v in f['versions'] if v['ref'] == ref), None)
+            label = 'Classifier provenance unavailable'; warning = ''
+            if model:
+                family, version = model
+                label = family['name'].removesuffix(' · saved classifiers') + ' · v' + str(version['number'])
+                if version['ref'] != family['versions'][-1]['ref']:
+                    warning = 'Older classifier; latest is v' + str(family['versions'][-1]['number'])
+            entries.append({**result['versions'][0], 'study': image, 'raw': result['raw'],
+                            'model_ref': ref, 'classifier_label': label, 'model_warning': warning})
+        return {'entries': entries, 'channel': channel, 'same_image': mode == 'same'}
 
     def close(self):
         with self.lock:
@@ -530,6 +640,12 @@ class Segmentation:
         if self.process and self.process.poll() is None: self._terminate(self.process)
 
     def api(self, action, body):
+        if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
+        if action == 'promote-basic-study':
+            with self.lock:
+                if any(j['state'] in ('queued', 'running', 'editing') for j in self.jobs.values()):
+                    raise ValueError('Finish Fiji work before making an Advanced copy.')
+                return self.workflows.promote(body['project'], body['name'], body['destination'])
         sid = body.get('study')
         if action == 'detect':
             with self.lock:
@@ -548,6 +664,9 @@ class Segmentation:
             self.classifiers.ensure_condition_defaults()
             return image
         if action == 'assign': return self.classifiers.assign(sid, body['level'], body.get('model_ref'))
+        if action == 'rename-version': return self.store.rename_version(sid, body['version'], body['label'])
+        if action == 'delete-version': return self.delete_version(sid, body['version'])
+        if action == 'restore-deleted-version': return self.restore_deleted_version(sid, body['version'])
         if action == 'images': return self.images(body)
         if action == 'folder-plan': return self.folder_plan(body)
         if action == 'folder-import': return self.import_folder_image(body)
@@ -555,6 +674,7 @@ class Segmentation:
         if action == 'create': return self.create(body)
         if action == 'import': return self.import_session(body)
         if action == 'draft': return self.save_draft(sid, body['draft'])
+        if action == 'version-draft-state': return self.version_draft_state(sid, body['version'])
         if action == 'run': return self.submit(sid, body['action'], body)
         if action == 'cancel': return self.cancel(body['job'])
         if action == 'return': return self.return_from_fiji()
@@ -566,5 +686,6 @@ class Segmentation:
             data = read_json(folder / state['annotations'])
             return self.store.save_draft(sid, {**data, 'revision': draft['revision'], 'parent_version': body['version']})
         if action == 'compare': return self.store.comparison(sid, body['versions'], body['channel'])
+        if action == 'compare-items': return self.compare_items(body['items'], body['channel'], body['mode'])
         if action == 'result': return self.store.result(sid, body['version'])
         raise ValueError('Unknown segmentation request.')

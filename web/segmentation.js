@@ -28,23 +28,27 @@
  function applyTrainingPreset(current,key){return{...current,...structuredClone(trainingPresets[key].settings)}}
  function jobPresentation(job){return{busy:job.state==='running',active:['queued','running','editing'].includes(job.state),stage:job.state==='running'&&job.stage==='Queued'?'Starting Fiji':job.stage,value:job.state==='complete'?1:job.state==='running'?null:0}}
  function phaseOverlay(labels,scores,index,cutoff,palette){const out=new Uint8ClampedArray(labels.length*4);for(let i=0;i<labels.length;i++){if(index>=0&&scores[i]<cutoff)continue;const color=palette[index<0?labels[i]:index];out[i*4]=color[0];out[i*4+1]=color[1];out[i*4+2]=color[2];out[i*4+3]=255}return out}
+ function isApplicationResult(v){return v.action==='predict'||Boolean(v.model_ref&&v.probabilities)}
  function historyKind(v){
-  if(v.label?.startsWith('Imported')||v.imported_model_ref)return v.probabilities?'Imported result':'Imported session';
-  if(v.action==='predict'||v.model_ref&&v.probabilities)return 'Prediction';
+  if(v.label?.startsWith('Imported')||v.imported_model_ref)return 'Imported session';
+  if(isApplicationResult(v))return 'Result';
   const trained=v.action==='train'||!v.model_ref&&!['checkpoint','gui'].includes(v.action)&&(v.training_images?.length||v.model_training_status==='matches saved annotations and settings');
-  if(trained)return v.probabilities?'Training result':'Trained model';
-  if(v.probabilities)return 'Saved result';
+  if(trained)return 'Trained classifier';
+  if(v.probabilities)return 'Saved session';
   return 'Saved strokes';
  }
- function historyLabel(v){return historyKind(v)+' · '+v.label}
- if(typeof module==='object')module.exports={segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,phaseOverlay,historyKind,historyLabel};
+ function historyLabel(v,kind=historyKind(v)){
+  let name=v.label.replace(/^(?:Prediction\s*[·:]\s*)+/ig,'').replace(/ · saved classifiers · v(\d+)(?: \([^)]*\))? · .*/,' v$1').replace(/^(?:Saved version|Checkpoint)\s+(\d+)$/,'#$1');
+  return kind+' · '+name;
+ }
+ if(typeof module==='object')module.exports={segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,phaseOverlay,historyKind,historyLabel,isApplicationResult};
  if(typeof document==='undefined')return;
  const $=id=>document.getElementById(id),colors=['#ff7a8a','#f3c969','#91a7ff','#d694ed','#71c8ff','#e2e6ee'];
  let config=null,sid='',detail=null,draft=null,raw=null,selectedClass=0,selectedStrokeIds=new Set(),tool='draw',space=false,drag=null;
  let view={cx:0,cy:0,scale:1,fit:true},undo=[],redo=[],dirty=false,editGeneration=0,saving=null,saveTimer=0,loadGeneration=0,frame=0,viewer=null,lastJobs='',comparisonEpoch=0;
  let resultEpoch=0,resultData=null,resultCanvas=null,resultFrame=0,resultCuts={};try{resultCuts=JSON.parse(localStorage.getItem('tem-segmentation-cutoffs')||'{}')||{}}catch{}
- let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,imageImporter=null;
- let lastRemovedImage='',removingImage=false;
+ let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,imageImporter=null,comparisonUI=null;
+ let lastRemovedImage='',removingImage=false,lastTrainingVersion='',lastResultVersion='',renameTarget=null,lastDeletedVersion=null,workspaceMode='train',pendingVersionAction=null,basicDialogAction='create';
  const samplePickers={};
  for(const [inputId,studyId] of [['field-sample','field-study-group'],['new-sample','new-study-group'],['import-sample','import-study-group']]){
   samplePickers[inputId]=SegmentationGrouping.mount($(inputId),()=>({images:config?.studies||[],project:inputId==='field-sample'?(detail?.study.source.project_id||detail?.study.source.source_id):$('project').value,study:$(studyId).value}));
@@ -55,7 +59,7 @@
  strokeVisibility.onchange=()=>{try{localStorage.setItem('tem-segmentation-stroke-visibility',strokeVisibility.value)}catch{}requestDraw()};
  const navigation=document.createElement('select'),navigationLabel=document.createElement('label');navigationLabel.textContent='Navigation';navigation.setAttribute('aria-label','Editor navigation');for(const mode of ['trackpad','mouse']){const option=document.createElement('option');option.value=mode;option.textContent=mode==='mouse'?'Mouse':'Trackpad';navigation.append(option)}navigation.value=SegmentationViewer.getNavigation();navigation.title='Trackpad: scroll pans, Shift-scroll zooms. Mouse: scroll zooms, Shift-scroll pans. Pinch always zooms.';navigation.onchange=()=>SegmentationViewer.setNavigation(navigation.value);window.addEventListener('segmentation-navigation',e=>{navigation.value=e.detail});navigationLabel.append(navigation);
  const zoomPicker=SegmentationViewer.zoomControl('Editor zoom',value=>{if(value==='fit')fit();else if(raw){view.scale=Number(value)/100;view.fit=false;requestDraw()}});$('fit').before(navigationLabel,zoomPicker.label);
- function fail(error){const text=error?.message||String(error);$('error').textContent=text;if($('create-dialog').open)$('preparation-status').textContent=text;if($('field-dialog').open)$('field-error').textContent=text;if($('removed-images-dialog').open)$('removed-images-error').textContent=text}
+ function fail(error){const text=error?.message||String(error);$('error').textContent=text;if($('create-dialog').open)$('preparation-status').textContent=text;if($('field-dialog').open)$('field-error').textContent=text;if($('removed-images-dialog').open)$('removed-images-error').textContent=text;if($('deleted-versions-dialog').open)$('deleted-version-error').textContent=text}
  async function projectApi(action,body={}){const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
  function clearError(){$('error').textContent=''}
  async function api(action,body={}){const response=await fetch('/api/segmentation/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
@@ -92,7 +96,7 @@
  function deleteSelection(){if(!editable()||!selectedStrokeIds.size)return;remember();draft.strokes=deleteStrokes(draft.strokes,selectedStrokeIds);selectedStrokeIds.clear();classes();changed();requestDraw()}
  $('delete-strokes').onclick=deleteSelection;$('clear-stroke-selection').onclick=clearSelection;
  document.addEventListener('keydown',e=>{
-  if($('editor').hidden||!e.target.closest('#editor')||e.target.closest('input,select,textarea,[contenteditable="true"]'))return;
+  if(workspaceMode!=='train'||$('editor').hidden||!e.target.closest('#editor')||e.target.closest('input,select,textarea,[contenteditable="true"]'))return;
   if((e.key==='Delete'||e.key==='Backspace')&&selectedStrokeIds.size){e.preventDefault();deleteSelection()}
   else if(e.key==='Escape'&&selectedStrokeIds.size){e.preventDefault();clearSelection()}
  });
@@ -105,7 +109,7 @@
   $('field-details').disabled=!sid;$('source-metadata').disabled=!detail;for(const id of ['checkpoint','train','add-class','rename-class','stroke-width','apply-preset'])$(id).disabled=!editable();
   $('remove-image').disabled=!sid||removingImage||!config.image_removal||Boolean(detail?.editing_in_fiji||detail?.decoding);
   $('remove-image').title=config.image_removal?'Keep original files, strokes and results. Restore through Removed images.':'Restart Workbench to enable image removal.';
-  $('open-fiji').disabled=!editable()||Boolean(config.active);$('return-fiji').hidden=!detail?.editing_in_fiji;
+  $('open-fiji').disabled=!editable()||!selectedVersion()||Boolean(config.active)||!config.saved_version_actions;$('return-fiji').hidden=!detail?.editing_in_fiji;
   $('external-status').textContent=detail?.editing_in_fiji?'Fiji owns this edit session. Strokes are being recovered automatically.':detail?.decoding?'Importing editable strokes…':'';
   if(draft)classes();
   versionControls();modelUI?.render();
@@ -115,7 +119,10 @@
   for(const[key,value]of Object.entries(draft.settings)){const element=$(key);if(element){if(element.type==='checkbox')element.checked=value;else element.value=value}}
  }
  function changeSettings(){if(!editable())return;draft.settings.enabled_features=[...$('features').querySelectorAll('input:checked')].map(x=>x.value);for(const key of Object.keys(draft.settings)){const e=$(key);if(e)draft.settings[key]=e.type==='checkbox'?e.checked:Number(e.value)}changed()}
- for(const id of ['minimum_sigma','maximum_sigma','membrane_thickness','membrane_patch','trees','random_features','seed','class_balance'])$(id).onchange=changeSettings;
+ for(const id of ['minimum_sigma','maximum_sigma','membrane_thickness','membrane_patch','trees','random_features','seed','class_balance']){
+  const input=$(id);input.onchange=changeSettings;
+  if(input.type==='number')input.oninput=()=>{if(input.value!==''&&input.validity.valid)changeSettings()};
+ }
  for(const[key,preset]of Object.entries(trainingPresets)){const o=document.createElement('option');o.value=key;o.textContent=preset.label;$('training-preset').append(o)}$('training-preset').value='standard';
  $('training-preset').onchange=()=>{$('preset-description').textContent=trainingPresets[$('training-preset').value].description};$('training-preset').onchange();
  $('apply-preset').onclick=()=>{if(!editable())return;draft.settings=applyTrainingPreset(draft.settings,$('training-preset').value);fillSettings();changed()};
@@ -126,11 +133,13 @@
   options($('project'),[['','All projects'],...config.sources.map(source=>[source.id,source.name])],project);
   let studies=config.studies.filter(study=>!project||study.source.project_id===project||study.source.source_id===project);
   const choices=(id,all,values)=>options($(id),[['',all],...[...new Set(values)].filter(Boolean).sort().map(value=>[value,value])],$(id).value);
-  choices('study-group','All studies',studies.map(groupName));if($('study-group').value)studies=studies.filter(study=>groupName(study)===$('study-group').value);
+  choices('study-group','All studies',[...studies.map(groupName),...(config.study_workflows||[]).filter(w=>!project||w.project===project).map(w=>w.name)]);if($('study-group').value)studies=studies.filter(study=>groupName(study)===$('study-group').value);
+  if(currentWorkflow()?.mode==='basic')$('sample').value=$('condition').value='';
   choices('sample','All samples',studies.map(sampleName));if($('sample').value)studies=studies.filter(study=>sampleName(study)===$('sample').value);
   choices('condition','All conditions',studies.map(conditionName));if($('condition').value)studies=studies.filter(study=>conditionName(study)===$('condition').value);
-  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(config.image_status?.[study.id]?.training?.pending?'🟡T ':'' )+(config.image_status?.[study.id]?.training?.saved_classifier?'🟢T ':'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
+  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(SegmentationModels.trainingBadge(config.image_status?.[study.id]?.training)?.prefix||'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
   options($('source-image'),sourceImages.map(image=>[image.id,image.relative_path||image.name||image.path]),$('source-image').value);
+  renderBasic();
   const removed=removedImages();$('removed-images-open').hidden=!removed.length;$('removed-images-open').textContent='Removed images ('+removed.length+')…';
  }
  function removedImages(){const project=$('project').value;return(config.removed_images||[]).filter(image=>!project||image.source.project_id===project||image.source.source_id===project)}
@@ -163,11 +172,11 @@
   const response=await fetch('/api/segmentation/status');if(!response.ok)throw new Error('Cannot connect to Workbench');
   config=await response.json();populate();modelUI?.render();
   const sig=JSON.stringify(config.jobs.map(j=>[j.id,j.state,j.stage,j.version,j.error]));
-  if(sig!==lastJobs){lastJobs=sig;renderJobs();if(sid){const d=await getDetail(sid);if(d.study.id!==sid)return;const updated=d.study.versions.length!==detail?.study.versions.length;const external=detail?.editing_in_fiji||detail?.decoding;detail=d;if((external||updated)&&!dirty&&!saving){draft=d.draft;if(external){undo=[];redo=[]}fillSettings();requestDraw()}if(updated)renderVersions();controls()}}
+  if(sig!==lastJobs){lastJobs=sig;renderJobs();if(sid){const d=await getDetail(sid);if(d.study.id!==sid)return;const updated=d.study.versions.length!==detail?.study.versions.length;const external=detail?.editing_in_fiji||detail?.decoding;detail=d;if((external||updated)&&!dirty&&!saving){draft=d.draft;if(external){undo=[];redo=[]}fillSettings();requestDraw()}if(updated){const oldResult=lastResultVersion;renderVersions();if(oldResult&&lastResultVersion!==oldResult&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output');else if(!oldResult&&lastResultVersion&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output')}controls()}}
  }
  async function getDetail(id){const r=await fetch('/api/segmentation/study?study='+encodeURIComponent(id));const d=await r.json();if(!r.ok)throw new Error(d.error);return d}
  async function loadStudy(id,preferredVersion){
-  await flush();const generation=++loadGeneration;sid=id;const target=config.studies.find(s=>s.id===id);if(target){for(const [control,value]of[['study-group',groupName(target)],['sample',sampleName(target)],['condition',conditionName(target)]])if($(control).value&&$(control).value!==value)$(control).value='';}raw=null;draft=null;detail=null;selectedStrokeIds=new Set();drag=null;undo=[];redo=[];dirty=false;resetResult();options($('saved-version'),[]);comparisonEpoch++;viewer?.destroy();viewer=null;$('comparison').replaceChildren();populate();controls();
+  await flush();const generation=++loadGeneration;sid=id;lastTrainingVersion='';lastResultVersion='';const target=config.studies.find(s=>s.id===id);const basic=target&&(config.study_workflows||[]).find(w=>w.mode==='basic'&&w.project===(target.source.project_id||target.source.source_id)&&w.name===groupName(target));if(basic){$('project').value=basic.project;populate();$('study-group').value=basic.name;$('sample').value=$('condition').value='';}if(target){for(const [control,value]of[['study-group',groupName(target)],['sample',sampleName(target)],['condition',conditionName(target)]])if($(control).value&&$(control).value!==value)$(control).value='';}raw=null;draft=null;detail=null;selectedStrokeIds=new Set();drag=null;undo=[];redo=[];dirty=false;resetResult();options($('saved-version'),[]);options($('result-version'),[]);comparisonEpoch++;viewer?.destroy();viewer=null;$('comparison').replaceChildren();populate();controls();
   if(!id){detail=null;$('classes').replaceChildren();renderVersions();$('study-info').textContent='';$('stroke-count').textContent='';saveStatus('Choose or import an image');requestDraw();return}
   const data=await getDetail(id);if(generation!==loadGeneration)return;detail=data;draft=data.draft;selectedClass=0;
   const image=new Image();image.src='/api/segmentation/image?study='+encodeURIComponent(id);await image.decode();if(generation!==loadGeneration)return;
@@ -175,27 +184,46 @@
   $('study-info').textContent=`${data.study.width} × ${data.study.height} px · ${data.study.calibration.pixel_width} ${data.study.calibration.unit}/px`;
   saveStatus('Strokes saved');localStorage.setItem('tem-segmentation-study',sid);
  }
+ function selectedResult(){return detail?.versions.find(v=>v.id===$('result-version').value)}
  function selectedVersion(){return detail?.versions.find(v=>v.id===$('saved-version').value)}
  function versionControls(){
   const v=selectedVersion(),ready=Boolean(v&&raw);
-  $('saved-version').disabled=!detail?.versions.length;
-  $('restore-version').disabled=!ready||!editable();$('export-version').disabled=!ready;
+  $('saved-version').disabled=!detail?.versions.some(v=>!isApplicationResult(v));
+  for(const id of ['rename-version','delete-version']){$(id).disabled=!ready||!config.version_management;$(id).title=config.version_management?'':'Restart Workbench to manage saved versions.'}
+  $('rename-result').disabled=$('delete-result').disabled=!selectedResult()||!config.version_management;
+  $('deleted-versions-open').hidden=!detail?.deleted_versions?.length;
+  $('restore-version').disabled=!ready||!editable();$('export-version').disabled=!ready||!config.saved_version_actions;$('open-fiji').disabled=!ready||!editable()||Boolean(config.active)||!config.saved_version_actions;
   $('version-info').textContent=v?`${v.traces?.length||0} saved strokes · ${v.settings.trees} trees · σ ${v.settings.minimum_sigma}–${v.settings.maximum_sigma} · ${v.probabilities?'probabilities saved':v.model_training_status}`:'No saved history yet';
   $('version-info').title=v?.classifier?'Classifier: '+modelUI.name(v.model_ref||{image:sid,version:v.id}):'';
  }
  function renderVersions(preferredVersion){
-  const versions=detail?.versions||[];
-  options($('saved-version'),versions.slice().reverse().map(v=>[v.id,historyLabel(v)]),preferredVersion||versions.at(-1)?.id);versionControls();loadResult().catch(fail);
-  const predicted=versions.filter(v=>v.probabilities),rows=predicted.map(v=>[v.id,historyLabel(v)]);
-  options($('baseline'),rows,$('baseline').value||rows[0]?.[0]);options($('trial'),rows,$('trial').value||rows.at(-1)?.[0]);
-  fillChannels();$('compare').disabled=!predicted.length;
+  const versions=detail?.versions||[],training=versions.filter(v=>!isApplicationResult(v)),predicted=versions.filter(v=>v.probabilities);
+  const newestTraining=training.at(-1)?.id,newestResult=predicted.at(-1)?.id;
+  const selectedTraining=preferredVersion||(newestTraining!==lastTrainingVersion?newestTraining:$('saved-version').value);
+  options($('saved-version'),training.slice().reverse().map(v=>[v.id,historyLabel(v)]),selectedTraining);lastTrainingVersion=newestTraining;
+  const selectedOutput=preferredVersion&&predicted.some(v=>v.id===preferredVersion)?preferredVersion:newestResult!==lastResultVersion?newestResult:$('result-version').value;
+  options($('result-version'),predicted.slice().reverse().map(v=>[v.id,historyLabel(v,'Result')]),selectedOutput);lastResultVersion=newestResult;
+  versionControls();modelUI?.render();loadResult().catch(fail);
+  comparisonUI?.render();if(workspaceMode==='compare')loadComparison().catch(fail);
  }
- $('saved-version').onchange=guarded(async()=>{versionControls();await loadResult()});
+ $('saved-version').onchange=guarded(async()=>{const v=selectedVersion();if(v?.probabilities){$('result-version').value=v.id;await loadResult()}versionControls();modelUI.render()});
+ $('result-version').onchange=guarded(async()=>{await loadResult();versionControls();modelUI.render()});
+ function openRename(version){if(!version)return;renameTarget={image:sid,version:version.id};$('version-name').value=version.label;$('version-name-error').textContent='';$('rename-version-dialog').showModal()}
+ $('rename-version').onclick=()=>openRename(selectedVersion());$('rename-result').onclick=()=>openRename(selectedResult());
+ $('rename-version-form').onsubmit=async e=>{e.preventDefault();try{await api('rename-version',{study:renameTarget.image,version:renameTarget.version,label:$('version-name').value});$('rename-version-dialog').close();await reloadVersionHistory()}catch(e){$('version-name-error').textContent=e.message}};
+ async function reloadVersionHistory(){const current=sid;await refresh();const d=await getDetail(current);if(sid!==current)return;detail=d;renderVersions()}
+ async function deleteVersion(version){if(!version)return;await flush();const image=sid;await api('delete-version',{study:image,version:version.id});lastDeletedVersion={image,version:version.id};$('version-deletion-message').textContent='Deleted '+historyLabel(version);$('version-deletion-notice').hidden=false;await reloadVersionHistory()}
+ $('delete-version').onclick=guarded(()=>deleteVersion(selectedVersion()));$('delete-result').onclick=guarded(()=>deleteVersion(selectedResult()));
+ async function restoreDeletedVersion(image,version){await api('restore-deleted-version',{study:image,version});await reloadVersionHistory()}
+ $('undo-version-deletion').onclick=guarded(async()=>{if(!lastDeletedVersion)return;await restoreDeletedVersion(lastDeletedVersion.image,lastDeletedVersion.version);$('version-deletion-notice').hidden=true;lastDeletedVersion=null});
+ $('dismiss-version-deletion').onclick=()=>$('version-deletion-notice').hidden=true;
+ function renderDeletedVersions(){const host=$('deleted-version-list');host.replaceChildren();for(const v of detail.deleted_versions||[]){const row=document.createElement('div');row.className='seg-removed-row';const label=document.createElement('span');label.textContent=v.label;const restore=document.createElement('button');restore.textContent='Restore';restore.onclick=guarded(async()=>{await restoreDeletedVersion(sid,v.id);renderDeletedVersions()});row.append(label,restore);host.append(row)}if(!host.children.length)host.textContent='No deleted entries.'}
+ $('deleted-versions-open').onclick=()=>{renderDeletedVersions();$('deleted-versions-dialog').showModal()};
  $('restore-version').onclick=guarded(async()=>{const version=selectedVersion();if(!version)return;await flush();await api('restore',{study:sid,version:version.id});await loadStudy(sid,version.id)});
- $('export-version').onclick=guarded(()=>{const version=selectedVersion();if(version)return downloadUrl('/api/segmentation/checkpoint?'+new URLSearchParams({study:sid,version:version.id}),version.label.replace(/[^\w.-]/g,'_')+'.zip')});
+ $('export-version').onclick=guarded(()=>beginVersionAction('export'));
  function resetResult(message=''){resultEpoch++;cancelAnimationFrame(resultFrame);resultFrame=0;resultData=null;resultCanvas=null;$('result-controls').hidden=true;$('result-loading').hidden=true;$('result-legend').replaceChildren();$('result-status').textContent=message;requestDraw()}
  async function loadResult(){
-  const version=selectedVersion();resetResult(version&&!version.probabilities?'This history entry has no results. Use Apply classifier to create them.':'');
+  const version=selectedResult();resetResult(version?'':'No saved output yet. Train this image or apply a classifier above.');
   if(!version?.probabilities)return;const epoch=resultEpoch,study=sid;$('result-loading').hidden=false;
   try{
    const data=await api('result',{study,version:version.id});
@@ -221,8 +249,7 @@
  }
  $('result-phase').onchange=phaseChanged;$('result-cutoff').oninput=()=>setCutoff($('result-cutoff').value);$('result-cutoff-number').oninput=()=>{if($('result-cutoff-number').value!=='')setCutoff($('result-cutoff-number').value)};$('result-opacity').oninput=$('show-result').onchange=requestDraw;
  $('result-export').onclick=guarded(()=>{if(!resultData||$('result-phase').value==='all')return;const channel=resultData.classes[Number($('result-phase').value)],cutoff=$('result-cutoff').value;return downloadUrl('/api/segmentation/export?'+new URLSearchParams({study:sid,version:resultData.id,channel,cutoff,kind:'tif'}),(detail.study.name+'_'+channel+'_P'+cutoff).replace(/[^\w.-]/g,'_')+'.tif')});
- function fillChannels(){const a=detail?.versions.find(v=>v.id===$('baseline').value),b=detail?.versions.find(v=>v.id===$('trial').value);options($('compare-class'),(a?.classes||[]).filter(c=>b?.classes.includes(c)).map(c=>[c,c]),$('compare-class').value)}
- $('baseline').onchange=fillChannels;$('trial').onchange=fillChannels;
+
  let previousActive=new Set(),progressNotice=null,noticeTimer=0,progressPinned=false;
  function progressDetails(open){$('fiji-progress-details').hidden=!open;$('fiji-progress-toggle').setAttribute('aria-expanded',String(open))}
  $('fiji-progress-toggle').onclick=()=>{progressPinned=!progressPinned;progressDetails(progressPinned)};
@@ -237,7 +264,7 @@
  function jobRow(job){
   const presentation=jobPresentation(job),row=document.createElement('div');row.className='seg-job';row.dataset.state=job.state;
   const title=document.createElement('strong');title.textContent=job.label;
-  const state=document.createElement('span'),field=config.studies.find(study=>study.id===job.study);state.textContent=(field?(field.sample||field.name)+(field.field_label?' · '+field.field_label:'')+' · ':'')+(job.state==='queued'?'Waiting':job.state==='complete'?'Finished':job.state)+' · '+presentation.stage;row.append(title,state);
+  const state=document.createElement('span'),field=config.studies.find(study=>study.id===job.study);state.textContent=(field?(field.sample||field.name)+(field.field_label?' · '+field.field_label:'')+' · ':'')+(job.state==='queued'?'Waiting':job.state==='complete'?'Finished':job.state)+' · '+presentation.stage;row.append(title,state);const notice=modelUI?.versionNotice(job.model_ref);if(notice){const warning=document.createElement('span');warning.className='seg-model-warning';warning.textContent=notice;row.append(warning)}
   if(presentation.busy){const spinner=document.createElement('span');spinner.className='fft-spinner';spinner.setAttribute('aria-hidden','true');row.append(spinner)}
   if(presentation.active){const cancel=document.createElement('button');cancel.textContent=job.action==='gui'?'Stop Fiji':'Cancel';cancel.onclick=guarded(async()=>{await api('cancel',{job:job.id});await refresh()});row.append(cancel)}
   if(presentation.active){const progress=document.createElement('progress');progress.max=1;if(presentation.value!==null)progress.value=presentation.value;progress.setAttribute('aria-label',job.label+' · '+presentation.stage);progress.setAttribute('aria-valuetext',job.state==='running'?'Working; Fiji has not reported a percentage':job.state);row.append(progress)}
@@ -253,7 +280,7 @@
   if(current){
    const presentation=jobPresentation(current),waiting=active.filter(job=>job.state==='queued').length;
    $('fiji-spinner').hidden=!presentation.busy;$('fiji-activity-label').textContent='Fiji · '+(current.state==='complete'?'Finished':presentation.stage);
-   $('fiji-progress-name').textContent=current.label+(waiting?' · '+waiting+' waiting':'');
+   const modelNotice=modelUI?.versionNotice(current.model_ref);$('fiji-progress-name').textContent=current.label+(modelNotice?' · '+modelNotice:'')+(waiting?' · '+waiting+' waiting':'');$('fiji-progress-name').classList.toggle('seg-model-warning',Boolean(modelNotice));
    const bar=$('fiji-progress-bar');if(presentation.value===null)bar.removeAttribute('value');else bar.value=presentation.value;bar.setAttribute('aria-valuetext',presentation.busy?'Working; Fiji has not reported a percentage':current.state);
    $('active-jobs').replaceChildren(...(active.length?active:[current]).map(jobRow));$('fiji-progress-dismiss').hidden=Boolean(active.length);
   }else{progressPinned=false;progressDetails(false)}
@@ -265,15 +292,15 @@
  function minimumZoom(){return SegmentationViewer.minimumZoom(canvasWidth,canvasHeight,raw.width,raw.height)}
  function zoom(factor,anchor=[canvasWidth/2,canvasHeight/2]){if(!raw)return;Object.assign(view,SegmentationViewer.zoomAt(view,factor,anchor,canvasWidth,canvasHeight,minimumZoom()),{fit:false});requestDraw()}
  function requestDraw(){if(raw){Object.assign(view,SegmentationViewer.constrainView(view,canvasWidth,canvasHeight,raw.width,raw.height));SegmentationViewer.syncZoom(zoomPicker.select,view.scale,view.fit,minimumZoom());$('native').disabled=minimumZoom()>1}if(!frame)frame=requestAnimationFrame(draw)}
- function draw(){frame=0;const ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1,w=Math.round(canvasWidth*dpr),h=Math.round(canvasHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,canvasWidth,canvasHeight);if(!raw)return;ctx.translate(canvasWidth/2,canvasHeight/2);ctx.scale(view.scale,view.scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=view.scale<1;ctx.drawImage(raw,0,0);if(resultCanvas&&$('show-result').checked&&!document.body.classList.contains('seg-focus')){ctx.save();ctx.globalAlpha=Number($('result-opacity').value)/100;ctx.drawImage(resultCanvas,0,0);ctx.restore()}if($('show-strokes').checked){for(const stroke of [...draft.strokes,...(drag?.stroke?[drag.stroke]:[])]){if(!stroke.points.length)continue;ctx.beginPath();ctx.strokeStyle=colors[stroke.class_index%colors.length];ctx.lineWidth=displayStrokeWidth(stroke.stroke_width,view.scale,Number(strokeVisibility.value));ctx.lineCap='round';ctx.lineJoin='round';ctx.moveTo(...stroke.points[0]);for(const point of stroke.points.slice(1))ctx.lineTo(...point);if(['rectangle','oval','polygon','freehand','traced','composite'].includes((stroke.roi_type||'').toLowerCase())){ctx.closePath();ctx.save();ctx.globalAlpha=.2;ctx.fillStyle=ctx.strokeStyle;ctx.fill();ctx.restore()}if(selectedStrokeIds.has(stroke.id)){ctx.save();const width=ctx.lineWidth;ctx.strokeStyle='#11161d';ctx.lineWidth=width+4/view.scale;ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=width+2/view.scale;ctx.stroke();ctx.restore()}ctx.stroke()}}$('canvas-status').textContent=Math.round(view.scale*100)+'% · '+(detail.editing_in_fiji?'Editing in Fiji':space||tool==='pan'?'Pan':tool==='erase'?'Erase entire stroke':tool==='select'?selectedStrokeIds.size+' selected · Shift-click to add/remove · Delete removes':draft.classes[selectedClass])}
+ function draw(){frame=0;const ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1,w=Math.round(canvasWidth*dpr),h=Math.round(canvasHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,canvasWidth,canvasHeight);if(!raw)return;ctx.translate(canvasWidth/2,canvasHeight/2);ctx.scale(view.scale,view.scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=view.scale<1;ctx.drawImage(raw,0,0);if(workspaceMode==='output'&&resultCanvas&&$('show-result').checked&&!document.body.classList.contains('seg-focus')){ctx.save();ctx.globalAlpha=Number($('result-opacity').value)/100;ctx.drawImage(resultCanvas,0,0);ctx.restore()}if(workspaceMode==='train'&&$('show-strokes').checked){for(const stroke of [...draft.strokes,...(drag?.stroke?[drag.stroke]:[])]){if(!stroke.points.length)continue;ctx.beginPath();ctx.strokeStyle=colors[stroke.class_index%colors.length];ctx.lineWidth=displayStrokeWidth(stroke.stroke_width,view.scale,Number(strokeVisibility.value));ctx.lineCap='round';ctx.lineJoin='round';ctx.moveTo(...stroke.points[0]);for(const point of stroke.points.slice(1))ctx.lineTo(...point);if(['rectangle','oval','polygon','freehand','traced','composite'].includes((stroke.roi_type||'').toLowerCase())){ctx.closePath();ctx.save();ctx.globalAlpha=.2;ctx.fillStyle=ctx.strokeStyle;ctx.fill();ctx.restore()}if(selectedStrokeIds.has(stroke.id)){ctx.save();const width=ctx.lineWidth;ctx.strokeStyle='#11161d';ctx.lineWidth=width+4/view.scale;ctx.stroke();ctx.strokeStyle='#fff';ctx.lineWidth=width+2/view.scale;ctx.stroke();ctx.restore()}ctx.stroke()}}$('canvas-status').textContent=Math.round(view.scale*100)+'% · '+(workspaceMode==='output'?'Output · Pan':detail.editing_in_fiji?'Editing in Fiji':space||tool==='pan'?'Pan':tool==='erase'?'Erase entire stroke':tool==='select'?selectedStrokeIds.size+' selected · Shift-click to add/remove · Delete removes':draft.classes[selectedClass])}
  function point(e){const r=canvas.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
  function bounded(p){return[Math.max(0,Math.min(raw.width-1,p[0])),Math.max(0,Math.min(raw.height-1,p[1]))]}
- canvas.onpointerdown=e=>{if(!raw||e.button!==0&&e.button!==1)return;canvas.focus();const p=point(e),wp=worldPoint(...p,view,canvasWidth,canvasHeight);if(tool==='pan'||space||e.button===1){drag={last:p};canvas.setPointerCapture(e.pointerId);return}if(!editable())return;if(wp[0]<0||wp[1]<0||wp[0]>=raw.width||wp[1]>=raw.height)return;if(tool==='select'||tool==='erase'){const i=draft.strokes.findLastIndex(s=>hitStroke(wp,s,5/view.scale));if(tool==='select'){selectedStrokeIds=selectStrokes(selectedStrokeIds,i>=0?draft.strokes[i].id:null,e.shiftKey||e.metaKey||e.ctrlKey);selectionControls()}else if(i>=0){remember();draft.strokes.splice(i,1);classes();changed()}requestDraw();return}drag={scale:view.scale,stroke:{id:crypto.randomUUID(),class_index:selectedClass,stroke_width:Math.max(1,Math.min(128,Number($('stroke-width').value)||1)),roi_type:'Freeline',points:[bounded(wp)]}};canvas.setPointerCapture(e.pointerId);requestDraw()};
+ canvas.onpointerdown=e=>{if(!raw||e.button!==0&&e.button!==1)return;canvas.focus();const p=point(e),wp=worldPoint(...p,view,canvasWidth,canvasHeight);if(workspaceMode==='output'||tool==='pan'||space||e.button===1){drag={last:p};canvas.setPointerCapture(e.pointerId);return}if(!editable())return;if(wp[0]<0||wp[1]<0||wp[0]>=raw.width||wp[1]>=raw.height)return;if(tool==='select'||tool==='erase'){const i=draft.strokes.findLastIndex(s=>hitStroke(wp,s,5/view.scale));if(tool==='select'){selectedStrokeIds=selectStrokes(selectedStrokeIds,i>=0?draft.strokes[i].id:null,e.shiftKey||e.metaKey||e.ctrlKey);selectionControls()}else if(i>=0){remember();draft.strokes.splice(i,1);classes();changed()}requestDraw();return}drag={scale:view.scale,stroke:{id:crypto.randomUUID(),class_index:selectedClass,stroke_width:Math.max(1,Math.min(128,Number($('stroke-width').value)||1)),roi_type:'Freeline',points:[bounded(wp)]}};canvas.setPointerCapture(e.pointerId);requestDraw()};
  canvas.onpointermove=e=>{if(!drag)return;const p=point(e);if(drag.last){view.fit=false;view.cx-=(p[0]-drag.last[0])/view.scale;view.cy-=(p[1]-drag.last[1])/view.scale;drag.last=p}else{const wp=bounded(worldPoint(...p,view,canvasWidth,canvasHeight)),last=drag.stroke.points.at(-1);if(Math.hypot(wp[0]-last[0],wp[1]-last[1])>=.5)drag.stroke.points.push(...strokeSegment(last,wp))}requestDraw()};
  canvas.onpointerup=e=>{if(!drag)return;canvas.onpointermove(e);if(drag.stroke&&validStroke(drag.stroke.points,drag.scale)){remember();draft.strokes.push(drag.stroke);classes();changed()}drag=null;if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);requestDraw()};
  canvas.onpointercancel=()=>{drag=null;requestDraw()};
  canvas.addEventListener('wheel',e=>{if(!raw)return;e.preventDefault();if(drag?.stroke)return;const action=SegmentationViewer.wheelAction(e,navigation.value);if(action.zoom)zoom(Math.exp(-action.delta*.012),point(e));else{view.fit=false;view.cx+=action.dx/view.scale;view.cy+=action.dy/view.scale;requestDraw()}},{passive:false});
- canvas.onkeydown=e=>{if(e.code==='Space'){e.preventDefault();space=true;requestDraw()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();(e.shiftKey?$('redo'):$('undo')).click()}};
+ canvas.onkeydown=e=>{if(e.code==='Space'){e.preventDefault();space=true;requestDraw()}if(workspaceMode==='train'&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();(e.shiftKey?$('redo'):$('undo')).click()}};
  window.addEventListener('keyup',e=>{if(e.code==='Space'){space=false;requestDraw()}});window.addEventListener('blur',()=>{space=false;drag=null;requestDraw()});
  new ResizeObserver(entries=>{const r=entries[0].contentRect;if(!r.width||!r.height)return;canvasWidth=r.width;canvasHeight=r.height;if(view.fit&&raw)fit();else requestDraw()}).observe(canvas.parentElement);
  for(const b of document.querySelectorAll('[data-tool]'))b.onclick=()=>{tool=b.dataset.tool;if(tool!=='select'){selectedStrokeIds=new Set();selectionControls()}for(const x of document.querySelectorAll('[data-tool]'))x.setAttribute('aria-pressed',String(x===b));requestDraw()};
@@ -296,12 +323,48 @@
  $('rename-managed-class').onclick=()=>classEdit(()=>{const index=Number($('manage-class').value),name=className($('class-name').value,index);if(name===draft.classes[index])return;remember();draft.classes[index]=name;classes();changed();requestDraw();fillClassManager(index)});
  $('add-managed-class').onclick=()=>classEdit(()=>{if(draft.classes.length>=16)throw new Error('Weka supports up to 16 classes here.');const name=className($('new-class-name').value);remember();draft.classes.push(name);selectedClass=draft.classes.length-1;$('new-class-name').value='';classes();changed();requestDraw();fillClassManager()});
  $('remove-class').onclick=()=>classEdit(()=>{const index=Number($('manage-class').value),target=$('class-remove-action').value==='move'?Number($('class-move-target').value):null,next=removeClass(draft.classes,draft.strokes,index,target);remember();draft.classes=next.classes;draft.strokes=next.strokes;selectedClass=selectedClass===index?Math.min(index,draft.classes.length-1):selectedClass>index?selectedClass-1:selectedClass;classes();changed();requestDraw();fillClassManager(selectedClass)});
- async function run(action){if(requireFiji())return;await flush();const version=draft.parent_version||detail.study.versions.at(-1);await api('run',{study:sid,action,version,settings:draft.settings,label:action==='train'?$('experiment-name').value||'Experiment '+(detail.versions.length+1):action==='checkpoint'?'Saved version '+(detail.versions.length+1):'Fiji edit session'});await refresh()}
- $('checkpoint').onclick=guarded(()=>run('checkpoint'));$('train').onclick=guarded(()=>modelUI.open());$('open-fiji').onclick=guarded(()=>run('gui'));$('return-fiji').onclick=guarded(()=>api('return'));
+ async function run(action){if(requireFiji())return;await flush();const version=detail.study.versions.includes(draft.parent_version)?draft.parent_version:detail.study.versions.at(-1);const job=await api('run',{study:sid,action,version,settings:draft.settings,label:$('experiment-name').value.trim()||'Saved version '+(detail.versions.length+1)});await refresh();return job}
+ async function waitForJob(job){
+  while(!['complete','failed','cancelled','interrupted'].includes(job.state)){
+   await new Promise(resolve=>setTimeout(resolve,700));const response=await fetch('/api/segmentation/status');if(!response.ok)throw new Error('Cannot read Fiji progress.');const status=await response.json();job=status.jobs.find(j=>j.id===job.id);if(!job)throw new Error('Fiji job is no longer available.');$('version-action-progress').textContent=job.stage||job.state;
+  }
+  if(job.state!=='complete')throw new Error(job.error||'Fiji job '+job.state+'.');return job;
+ }
+ async function performVersionAction(action,image,version){
+  if(action==='export')return downloadUrl('/api/segmentation/checkpoint?'+new URLSearchParams({study:image,version:version.id}),version.label.replace(/[^\w.-]/g,'_')+'.zip');
+  await api('run',{study:image,action:'gui',version:version.id,use_saved_version:true,label:'Fiji · '+version.label});await refresh();
+ }
+ async function beginVersionAction(action){
+  const version=selectedVersion();if(!version)return;if(action==='gui'&&requireFiji())return;await flush();
+  const check=await api('version-draft-state',{study:sid,version:version.id});
+  if(check.matches)return performVersionAction(action,sid,version);
+  pendingVersionAction={action,image:sid,version};$('version-action-error').textContent='';$('version-action-progress').textContent='';
+  $('version-action-description').textContent='Your working strokes or settings differ from “'+version.label+'”. Save them as a new version, or discard them and '+(action==='export'?'export':'open in Fiji')+' the selected version.';
+  $('version-action-dialog').showModal();
+ }
+ async function continueVersionAction(save){
+  const pending=pendingVersionAction;if(!pending)return;
+  for(const id of ['version-action-save','version-action-discard','version-action-cancel'])$(id).disabled=true;
+  try{
+   let version=pending.version;
+   if(save){if(requireFiji())throw new Error('Configure Fiji to save a version.');$('version-action-progress').textContent='Saving version…';const job=await waitForJob(await run('checkpoint'));await reloadVersionHistory();version=detail.versions.find(v=>v.id===job.version)||detail.versions.find(v=>v.id===config.jobs.find(j=>j.id===job.id)?.version);if(!version)throw new Error('Saved version could not be loaded.');$('saved-version').value=version.id;versionControls()}
+   else{let restored=await api('restore',{study:pending.image,version:version.id});if(restored.action==='decode')await waitForJob(restored);await loadStudy(pending.image,version.id)}
+   await performVersionAction(pending.action,pending.image,version);$('version-action-dialog').close();pendingVersionAction=null;
+  }catch(error){$('version-action-error').textContent=error.message}
+  finally{for(const id of ['version-action-save','version-action-discard','version-action-cancel'])$(id).disabled=false;$('version-action-progress').textContent=''}
+ }
+ $('version-action-save').onclick=()=>continueVersionAction(true);$('version-action-discard').onclick=()=>continueVersionAction(false);$('version-action-cancel').onclick=()=>{$('version-action-dialog').close();pendingVersionAction=null};
+ $('version-action-dialog').addEventListener('cancel',e=>{if($('version-action-cancel').disabled)e.preventDefault();else pendingVersionAction=null});
+ $('checkpoint').onclick=guarded(()=>run('checkpoint'));$('train').onclick=guarded(()=>modelUI.trainCurrent());$('open-fiji').onclick=guarded(()=>beginVersionAction('gui'));$('return-fiji').onclick=guarded(()=>api('return'));
  $('study').onchange=guarded(()=>loadStudy($('study').value));for(const id of ['project','study-group','sample','condition'])$(id).onchange=guarded(async()=>{populate();await loadStudy($('study').value||$('study').options[1]?.value||'');if(id==='project')await loadSourceImages()});
- $('tab-edit').onclick=()=>{$('editor').hidden=false;$('comparison-panel').hidden=true;$('tab-edit').setAttribute('aria-pressed','true');$('tab-compare').setAttribute('aria-pressed','false');requestDraw()};
- $('tab-compare').onclick=()=>{$('editor').hidden=true;$('comparison-panel').hidden=false;$('tab-edit').setAttribute('aria-pressed','false');$('tab-compare').setAttribute('aria-pressed','true')};
- $('compare').onclick=guarded(async()=>{const selected=sid,epoch=++comparisonEpoch;const data=await api('compare',{study:selected,versions:[$('baseline').value,$('trial').value],channel:$('compare-class').value});if(sid!==selected||epoch!==comparisonEpoch)return;viewer?.destroy();const result=await SegmentationViewer.mount($('comparison'),data,()=>sid===selected&&epoch===comparisonEpoch);if(result)viewer=result});
+ function setMode(mode){workspaceMode=mode;document.body.dataset.segmentationMode=mode;$('editor').hidden=mode==='compare';$('comparison-panel').hidden=mode!=='compare';for(const [id,value]of[['tab-edit','train'],['tab-output','output'],['tab-compare','compare']])$(id).setAttribute('aria-pressed',String(mode===value));drag=null;space=false;renderBasic();requestDraw();if(mode==='compare')loadComparison().catch(fail)}
+ $('tab-edit').onclick=()=>setMode('train');$('tab-output').onclick=()=>setMode('output');$('tab-compare').onclick=()=>setMode('compare');
+ async function loadComparison(){
+  if(!comparisonUI)return;comparisonUI.render();const selected=sid,epoch=++comparisonEpoch;viewer?.destroy();viewer=null;$('comparison').replaceChildren();$('comparison-error').textContent='';$('comparison-loading').hidden=false;
+  try{const data=await comparisonUI.load();if(sid!==selected||epoch!==comparisonEpoch)return;const result=await SegmentationViewer.mount($('comparison'),data,()=>sid===selected&&epoch===comparisonEpoch);if(result)viewer=result}
+  catch(error){if(epoch===comparisonEpoch)$('comparison-error').textContent=error.message}
+  finally{if(epoch===comparisonEpoch)$('comparison-loading').hidden=true}
+ }
  $('portable').onclick=guarded(async()=>{if(!viewer)throw new Error('Load a comparison first.');const [js,css]=await Promise.all([fetch('/segmentation-viewer.js').then(r=>r.text()),fetch('/segmentation.css').then(r=>r.text())]);const data=JSON.stringify(viewer.snapshot()).replace(/</g,'\\u003c');const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Segmentation comparison</title><style>'+css+'</style></head><body><main class="seg-main"><h1>Segmentation comparison</h1><div id="comparison"></div></main><script>'+js+'</script><script type="application/json" id="data">'+data+'</script><script>SegmentationViewer.mount(document.getElementById("comparison"),JSON.parse(document.getElementById("data").textContent));</script></body></html>';SegmentationViewer.download('Segmentation-comparison.html',new Blob([html],{type:'text/html'}))});
  async function downloadUrl(url,name){const r=await fetch(url);if(!r.ok)throw new Error((await r.json()).error);SegmentationViewer.download(name,await r.blob())}
  for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();
@@ -327,6 +390,22 @@
  function previewCrop(){if(!preparedSource)return;const values=$('crop').value.trim()?$('crop').value.split(/[\s,]+/).map(Number):preparedSource.roi,[x,y,w,h]=values,source=preparedSource.inspection,box=$('preparation-crop');const valid=values.length===4&&values.every(Number.isFinite)&&x>=0&&y>=0&&w>=2&&h>=2&&x+w<=source.width&&y+h<=source.height;box.hidden=!valid;if(valid){box.style.left=100*x/source.width+'%';box.style.top=100*y/source.height+'%';box.style.width=100*w/source.width+'%';box.style.height=100*h/source.height+'%'}}
  $('prepare-source').onchange=prepareSource;$('source-image').onchange=()=>{if($('prepare-source').checked)prepareSource();else resetPreparation()};$('crop').oninput=previewCrop;
  $('preparation-units').onchange=()=>{$('preparation-scale-label').hidden=$('preparation-units').value==='pixel'};
+ function currentWorkflow(){const image=config?.studies.find(i=>i.id===sid),project=$('project').value||image?.source.project_id||image?.source.source_id||'',name=$('study-group').value||image?.study_group||'Ungrouped';return(config?.study_workflows||[]).find(w=>w.project===project&&w.name===name)}
+ function basicImages(){const w=currentWorkflow();return w?config.studies.filter(i=>(i.source.project_id||i.source.source_id)===w.project&&groupName(i)===w.name):[]}
+ function renderBasic(){
+  const w=currentWorkflow(),basic=w?.mode==='basic',items=basic?basicImages():[];document.body.dataset.studyMode=basic?'basic':'advanced';$('study-mode-label').textContent=basic?'Basic':sid||$('study-group').value?'Advanced':'';$('promote-basic-study').hidden=!basic;$('new-basic-study').disabled=!config?.basic_studies;
+  $('basic-apply').hidden=!basic;$('basic-set-summary').textContent=items.length+' image'+(items.length===1?'':'s')+' in set';
+  $('basic-classifier-name').textContent=w?.model_ref&&modelUI?'Classifier: '+modelUI.name(w.model_ref):'Choose an image, mark its classes, then Train.';
+  const warning=w?.model_ref&&modelUI?modelUI.versionNotice(w.model_ref):'';$('basic-model-warning').textContent=warning;$('basic-model-warning').hidden=!warning;
+  $('basic-apply-set').textContent='Apply to '+items.length+' image'+(items.length===1?'':'s');$('basic-apply-set').disabled=!w?.model_ref||!items.length||Boolean(config?.active);$('basic-apply-set').title=w?.model_ref?'Apply '+(modelUI?.name(w.model_ref)||'saved classifier')+' to every image in this Basic study.':'Train one image first.';
+  if(basic)for(const id of ['sample','condition'])$(id).value='';
+ }
+ $('new-basic-study').onclick=()=>{basicDialogAction='create';$('basic-study-title').textContent='New basic study';$('basic-project-label').hidden=false;options($('basic-project'),config.sources.map(p=>[p.id,p.name]),$('project').value);$('basic-study-name').value='';$('basic-study-help').textContent='Add images, choose one to train on, review its output, then apply that classifier to the whole set.';$('basic-study-submit').textContent='Create study';$('basic-study-error').textContent='';$('basic-study-dialog').showModal()};
+ $('promote-basic-study').onclick=()=>{basicDialogAction='promote';const w=currentWorkflow();$('basic-study-title').textContent='Make Advanced copy';$('basic-project-label').hidden=true;$('basic-study-name').value=w.name+' — Advanced';$('basic-study-help').textContent='Copies this study with its images, training versions, classifiers and results. The Basic study remains available and unchanged. The Advanced copy cannot be converted back to Basic.';$('basic-study-submit').textContent='Create Advanced copy';$('basic-study-error').textContent='';$('basic-study-dialog').showModal()};
+ $('basic-study-form').onsubmit=async e=>{e.preventDefault();$('basic-study-submit').disabled=true;try{await flush();const w=currentWorkflow(),record=basicDialogAction==='create'?await api('create-basic-study',{project:$('basic-project').value,name:$('basic-study-name').value}):await api('promote-basic-study',{project:w.project,name:w.name,destination:$('basic-study-name').value});$('basic-study-dialog').close();await loadStudy('');await refresh();$('project').value=record.project;populate();$('study-group').value=record.name;$('sample').value=$('condition').value='';populate();await loadStudy($('study').options[1]?.value||'');setMode('train');if(basicDialogAction==='create')await imageImporter.open('batch')}catch(error){$('basic-study-error').textContent=error.message}finally{$('basic-study-submit').disabled=false}};
+ $('basic-apply-set').onclick=guarded(async()=>{const w=currentWorkflow(),items=basicImages();if(!w?.model_ref||!items.length)return;$('basic-apply-set').disabled=true;$('basic-apply-status').textContent='Queuing '+items.length+' images…';try{await modelUI.applyToImages(items,w.model_ref);$('basic-apply-status').textContent=items.length+' images queued · review each image in Output';setMode('output')}finally{renderBasic()}});
+ for(const id of ['sample','condition'])$(id).closest('label').classList.add('seg-advanced-only');
+ for(const id of ['classifiers-open','import-sample-folder','import-session'])$(id).classList.add('seg-advanced-only');
  $('new-study').onclick=guarded(()=>imageImporter.open('batch'));
  $('browse-source-image').onclick=guarded(()=>imageImporter.open('single'));
  $('import-sample-folder').onclick=guarded(()=>imageImporter.open('folder'));
@@ -342,7 +421,8 @@
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:$('project').value||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
- imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:$('project').value,study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
+ imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:$('project').value,basic:currentWorkflow()?.mode==='basic',study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
+ comparisonUI=SegmentationCompare.mount({context:()=>({config,sid,detail}),api,name:ref=>modelUI.name(ref),onChange:()=>loadComparison().catch(fail)});
  (async()=>{try{await refresh();await initialiseProjects();requireFiji();const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}setInterval(()=>refresh().catch(fail),2000)}catch(e){fail(e)}})();
 })();

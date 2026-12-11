@@ -30,7 +30,15 @@
   const all=row.study_memberships||images.filter(i=>normal(i.source?.path)===normal(row.path)).map(i=>({id:i.id,study:i.study_group||'Ungrouped',sample:i.sample||'Unassigned',condition:i.condition||'Unspecified',project:i.source?.project_id||i.source?.source_id||'',removed:Boolean(i.removed_from_study_at)}));
   return all.filter(i=>(!project||i.project===project)&&(!study||i.study===study));
  }
- if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,memberships};
+ function inferSample(name,metadata={},fallback=''){
+  for(const key of ['sample','sample_name','specimen','specimen_name']){const entry=metadata[key],value=entry?.value??entry;if(typeof value==='string'&&value.trim())return{value:value.trim(),evidence:entry?.source||'Sample metadata'}}
+  const stem=name.replace(/\.[^.]+$/,''),condition=stem.search(/[_\s](?:(?:[x×]\s*)?\d+(?:\.\d+)?\s*(?:[kKmM](?:[x×])?|[x×]|°?C|h(?:rs?)?|min)|as[-_ ]?(?:built|cast|received)|annealed|aged|quenched|stress[-_ ]?relieved)(?=$|[_\s-])/i);
+  if(condition>0)return{value:stem.slice(0,condition).replace(/[_\s-]+$/,''),evidence:'Filename before condition'};
+  const replicate=stem.replace(/[_\s-](?:rep(?:licate)?|field|image|img)[_\s-]*\d+$/i,'');
+  return{value:replicate!==stem?replicate:fallback||stem,evidence:replicate!==stem?'Filename before image number':fallback?'Default sample':'Filename; review sample grouping'};
+ }
+ function samplePlan(rows,existing){const names=[...new Set(rows.filter(r=>r.checked&&r.prepared&&!r.done).map(r=>(r.sample||'').trim()).filter(Boolean))];return{created:names.filter(n=>!existing.includes(n)),existing:names.filter(n=>existing.includes(n))}}
+ if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,samplePlan,memberships};
  if(typeof document==='undefined')return;
  window.SegmentationImport={mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
   const $=id=>document.getElementById(id),dialog=$('seg-image-browser');
@@ -50,7 +58,7 @@
    $('seg-import-progress').hidden=mode==='single'||!review.length;
    for(const id of ['seg-browser-folder','seg-browser-subfolders','seg-browser-search','seg-browser-type','seg-folder-study','seg-folder-sample','seg-folder-condition','seg-folder-conditions','seg-folder-classes','seg-folder-trim','seg-browser-all','seg-browser-none','seg-browser-rescan'])$(id).disabled=busy;
    samplePicker.setDisabled(busy);
-   for(const id of ['seg-condition-infer','seg-apply-condition','seg-condition-bulk'])$(id).disabled=busy;
+   for(const id of ['seg-condition-infer','seg-sample-infer','seg-apply-sample','seg-apply-condition','seg-condition-bulk'])$(id).disabled=busy;
   }
   function render(){
    for(const id of selected)if(!files.some(r=>r.id===id))selected.delete(id);
@@ -80,16 +88,19 @@
   }
   async function open(nextMode='single'){
    mode=nextMode;review=[];selected.clear();$('seg-image-browser-title').textContent=mode==='folder'?'Add folder as sample':mode==='batch'?'Add images to study':'Choose image';$('seg-folder-options').hidden=mode==='single';$('seg-browser-selection').hidden=mode==='single';$('seg-folder-review').hidden=true;
-   const c=context();$('seg-folder-study').value=c.study_group||'';$('seg-folder-sample').value=c.sample||'';samplePicker.refresh();$('seg-folder-condition').value=c.condition||'';$('seg-folder-classes').value=(c.classes||['Class 1','Class 2']).join(', ');$('seg-folder-conditions').checked=mode==='folder';$('seg-folder-conditions').parentElement.hidden=mode!=='folder';
+   const c=context();dialog.classList.toggle('seg-basic-import',Boolean(c.basic));$('seg-folder-study').value=c.study_group||'';$('seg-folder-sample').value=c.sample||'';samplePicker.refresh();$('seg-folder-condition').value=c.condition||'';$('seg-folder-classes').value=(c.classes||['Class 1','Class 2']).join(', ');$('seg-folder-conditions').checked=mode==='folder';$('seg-folder-conditions').parentElement.hidden=mode!=='folder';
    $('seg-browser-search').value='';$('seg-browser-type').value='';$('seg-import-error').textContent='';$('seg-import-open').hidden=true;dialog.showModal();await scan();
   }
   function cropValue(row){return row.crop.value.split(/[\s,]+/).filter(Boolean).map(Number)}
   function previewRows(){
    const body=$('seg-import-rows');body.replaceChildren();
    for(const row of review){
-    const tr=node('tr'),choice=node('td'),name=node('td'),condition=node('td'),crop=node('td'),scale=node('td'),status=node('td');
-    const check=node('input');check.type='checkbox';check.checked=row.checked;check.disabled=busy||!row.prepared||row.done;check.setAttribute('aria-label','Import '+row.name);check.onchange=()=>{row.checked=check.checked;controls()};choice.append(check);
+    const tr=node('tr'),choice=node('td'),name=node('td'),sample=node('td'),condition=node('td'),crop=node('td'),scale=node('td'),status=node('td');
+    const check=node('input');check.type='checkbox';check.checked=row.checked;check.disabled=busy||!row.prepared||row.done;check.setAttribute('aria-label','Import '+row.name);check.onchange=()=>{row.checked=check.checked;controls();sampleSummary()};choice.append(check);
     const preview=node('div');preview.className='seg-import-preview';const url=WorkbenchImageBrowser.previewUrl(row);if(url){const image=node('img');image.src=url;image.alt='';preview.append(image)}name.append(preview,node('strong',row.name));
+    const sampleLabel=node('label'),sampleText=node('span','Sample for '+row.name);sampleText.className='seg-sr-only';const sampleInput=node('input');sampleInput.id='seg-import-sample-'+review.indexOf(row);sampleInput.value=row.sample||'';sampleLabel.append(sampleText,sampleInput);sample.append(sampleLabel);
+    const picker=SegmentationGrouping.mount(sampleInput,()=>({images:[...(context().images||[]),...review.map(r=>({source:{project_id:context().project},study_group:$('seg-folder-study').value,sample:r.sample}))],project:context().project,study:$('seg-folder-study').value}));picker.refresh();picker.setDisabled(busy||row.done);sampleInput.setAttribute('aria-label','New sample for '+row.name);
+    const edited=()=>{row.sample=sampleInput.value;row.sampleEdited=true;sampleSummary()};sampleInput.oninput=edited;sampleLabel.querySelector('select').addEventListener('change',edited);row.sampleNote=node('small');sample.append(row.sampleNote);
     const cond=node('input');cond.value=row.condition;cond.setAttribute('aria-label','Condition for '+row.name);cond.disabled=busy||row.done;cond.oninput=()=>{row.condition=cond.value;row.conditionEdited=true};condition.append(cond);
     if(row.suggestion){const source=node('small',(row.conditionEdited?'Manually edited · ':row.suggestion.conflict?'Conflicting magnifications — review: ':'')+row.suggestion.evidence);if(row.suggestion.conflict)source.className='seg-condition-conflict';condition.append(source)}
     row.crop=node('input');row.crop.value=(row.roi||[]).join(', ');row.crop.setAttribute('aria-label','Crop for '+row.name);row.crop.disabled=busy||row.done;row.crop.oninput=()=>row.roi=cropValue(row);crop.append(row.crop);
@@ -97,29 +108,41 @@
     const unit=node('select');options(unit,[['pixel','Pixels'],['nm','nm / pixel']],row.unit||'pixel');unit.disabled=busy||row.done;unit.setAttribute('aria-label','Calibration units for '+row.name);
     const number=node('input');number.type='number';number.min='0';number.step='any';number.value=row.scale||'';number.hidden=unit.value==='pixel';number.disabled=busy||row.done;number.setAttribute('aria-label','Pixel size for '+row.name);number.oninput=()=>row.scale=Number(number.value);unit.onchange=()=>{row.unit=unit.value;number.hidden=unit.value==='pixel'};scale.append(unit,number);
     status.textContent=row.done?(row.existing?'Already imported':'Imported'):row.error||(row.prepared?(row.prepared.calibration_basis||'Uncalibrated pixels'):(busy?'Preparing…':'Not prepared'));if(row.error)status.className='seg-import-row-error';
-    tr.append(choice,name,condition,crop,scale,status);body.append(tr);
+    tr.append(choice,name,sample,condition,crop,scale,status);body.append(tr);
    }
-   controls();
+   controls();sampleSummary();
   }
+  function existingSamples(){return SegmentationGrouping.sampleNames(context().images||[],context().project,$('seg-folder-study').value)}
+  function sampleSummary(){
+   const existing=existingSamples(),plan=samplePlan(review,existing),checked=review.filter(r=>r.checked&&r.prepared&&!r.done),missing=checked.filter(r=>!r.sample?.trim()).length;
+   const parts=[];
+   if(plan.created.length)parts.push('Creates '+plan.created.length+' new sample group'+(plan.created.length===1?'':'s')+': '+plan.created.join(', '));
+   if(plan.existing.length)parts.push((plan.created.length?'Adds to ':'All named images go into ')+plan.existing.length+' existing sample group'+(plan.existing.length===1?'':'s'));
+   if(missing)parts.push(missing+' image'+(missing===1?' needs':'s need')+' a sample');
+   $('seg-sample-summary').textContent=parts.join(' · ')||'No images selected for import.';
+   for(const row of review)if(row.sampleNote){const name=(row.sample||'').trim();row.sampleNote.textContent=!name?'Choose a sample':existing.includes(name)?'Existing sample':'New sample group';row.sampleNote.className=!existing.includes(name)?'seg-condition-conflict':'';row.sampleNote.title=row.sampleSuggestion?.evidence||'Reviewed sample name'}
+  }
+  function suggestSample(row){if(row.done||row.sampleEdited)return;row.sampleSuggestion=$('seg-sample-infer').checked?inferSample(row.name,row.prepared?.inspection.metadata||{},$('seg-folder-sample').value):{value:$('seg-folder-sample').value,evidence:'Default sample'};row.sample=row.sampleSuggestion.value}
   async function reviewFolder(){
-   const c=context();if(!$('seg-folder-study').value.trim())throw new Error('Enter a study name for these images.');if(!$('seg-folder-sample').value.trim())throw new Error('Enter a sample name.');
+   const c=context();if(!$('seg-folder-study').value.trim())throw new Error('Enter a study name for these images.');
    if(selected.size>250)throw new Error('Import up to 250 images at a time.');
    const plan=mode==='folder'?await api('folder-plan',{project:c.project,folder:$('seg-browser-folder').value,file_ids:[...selected],subfolders:$('seg-browser-subfolders').checked,conditions_from_folders:$('seg-folder-conditions').checked,condition:$('seg-folder-condition').value}):{images:files.filter(r=>selected.has(r.id)&&!alreadyAdded(r)).map(r=>({...r,condition:$('seg-folder-condition').value}))};
    if(!plan.images.length)throw new Error('Choose images that are not already in this study.');
    review=plan.images.map(row=>({...row,checked:true}));$('seg-folder-review').hidden=false;busy=true;stopping=false;render();previewRows();
    try{for(let i=0;i<review.length&&!stopping;i++){const row=review[i];$('seg-import-status').textContent='Preparing '+(i+1)+' / '+review.length+' · '+row.name;$('seg-import-progress').value=i/review.length;
-     try{const p=await api('prepare',{file_id:row.id,preview:false});row.prepared=p;row.roi=$('seg-folder-trim').checked?p.roi:[0,0,p.inspection.width,p.inspection.height];row.unit=p.pixel_size_nm?'nm':'pixel';row.scale=p.pixel_size_nm||1;row.error='';suggestCondition(row)}catch(e){row.checked=false;row.error=e.message}
+     try{const p=await api('prepare',{file_id:row.id,preview:false});row.prepared=p;row.roi=$('seg-folder-trim').checked?p.roi:[0,0,p.inspection.width,p.inspection.height];row.unit=p.pixel_size_nm?'nm':'pixel';row.scale=p.pixel_size_nm||1;row.error='';suggestCondition(row);suggestSample(row)}catch(e){row.checked=false;row.error=e.message}
      previewRows();
-    }}finally{busy=false;$('seg-import-progress').value=review.filter(r=>r.prepared||r.error).length/review.length;$('seg-import-status').textContent='Review the crops, calibration and conditions below before importing.';render();previewRows()}
+    }}finally{busy=false;$('seg-import-progress').value=review.filter(r=>r.prepared||r.error).length/review.length;$('seg-import-status').textContent='Review the sample groups, conditions, crops and calibration below before importing.';render();previewRows()}
   }
   async function importFolder(){
-   const list=review.filter(r=>r.prepared&&r.checked&&!r.done),c=context(),study=$('seg-folder-study').value.trim(),sample=$('seg-folder-sample').value.trim(),classes=$('seg-folder-classes').value.split(',').map(v=>v.trim());
-   if(!study||!sample)throw new Error('Enter a study and sample name.');
+   const list=review.filter(r=>r.prepared&&r.checked&&!r.done),c=context(),study=$('seg-folder-study').value.trim(),classes=$('seg-folder-classes').value.split(',').map(v=>v.trim());
+   if(!study)throw new Error('Enter a study name.');
    if(classes.length<2||classes.length>16||classes.some(name=>!name||name.length>80)||new Set(classes).size!==classes.length)throw new Error('Enter 2–16 distinct class names, each at most 80 characters.');
    const requests=list.map(row=>{const p=row.prepared,roi=row.roi,scale=row.unit==='pixel'?1:row.scale;
+    if(!row.sample?.trim()||row.sample.trim().length>150)throw new Error('Choose a sample for '+row.name);
     if(!roi||roi.length!==4||roi.some(n=>!Number.isInteger(n))||roi[0]<0||roi[1]<0||roi[2]<2||roi[3]<2||roi[0]+roi[2]>p.inspection.width||roi[1]+roi[3]>p.inspection.height)throw new Error('Review the crop for '+row.name);
     if(!(scale>0&&Number.isFinite(scale)))throw new Error('Review the pixel size for '+row.name);
-    return{row,body:{file_id:row.id,preparation_token:p.token,roi,calibration:{pixel_width:scale,pixel_height:scale,unit:row.unit},calibration_basis:row.unit==='pixel'?'Uncalibrated pixels':'Folder import: reviewed calibration',study_group:study,sample,condition:row.condition.trim(),classes}};
+    return{row,body:{file_id:row.id,preparation_token:p.token,roi,calibration:{pixel_width:scale,pixel_height:scale,unit:row.unit},calibration_basis:row.unit==='pixel'?'Uncalibrated pixels':'Batch import: reviewed calibration',study_group:study,sample:row.sample.trim(),condition:row.condition.trim(),classes}};
    });
    busy=true;stopping=false;let processed=0;render();previewRows();
    try{for(let i=0;i<requests.length&&!stopping;i++){const {row,body}=requests[i];$('seg-import-status').textContent='Importing '+(i+1)+' / '+requests.length+' · '+row.name;$('seg-import-progress').value=i/requests.length;
@@ -144,6 +167,9 @@
   }
   $('seg-folder-conditions').onchange=$('seg-condition-infer').onchange=$('seg-folder-condition').oninput=()=>{for(const row of review)suggestCondition(row);previewRows()};
   $('seg-apply-condition').onclick=()=>{for(const row of review)if(row.checked&&!row.done){row.condition=$('seg-condition-bulk').value.trim();row.conditionEdited=true}previewRows()};
+  $('seg-sample-infer').onchange=$('seg-folder-sample').oninput=()=>{for(const row of review)suggestSample(row);previewRows()};
+  $('seg-folder-sample-choice').addEventListener('change',()=>{for(const row of review)suggestSample(row);previewRows()});
+  $('seg-apply-sample').onclick=guard(()=>{if(!$('seg-folder-sample').value.trim())throw new Error('Choose a default sample first.');for(const row of review)if(row.checked&&!row.done){row.sample=$('seg-folder-sample').value.trim();row.sampleEdited=true}previewRows()});
   $('seg-folder-study').addEventListener('input',()=>{review=[];$('seg-folder-review').hidden=true;render()});
   return{open};
  }};

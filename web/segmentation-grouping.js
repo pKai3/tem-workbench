@@ -19,5 +19,5 @@
   return{refresh,setDisabled:value=>{select.disabled=value;input.disabled=value}};
  }
  if(typeof module==='object')module.exports={sampleNames};
- if(typeof window!=='undefined')window.SegmentationGrouping={mount};
+ if(typeof window!=='undefined')window.SegmentationGrouping={mount,sampleNames};
 })();

@@ -179,9 +179,38 @@ class Store:
 
     def version(self, study_id, version_id):
         study = self.study(study_id)
-        if version_id not in study['versions']: raise ValueError('Unknown checkpoint.')
+        if version_id not in study['versions'] and version_id not in study.get('deleted_versions', {}):
+            raise ValueError('Unknown checkpoint.')
         folder = self.folder(study_id) / 'versions' / version_id
-        return folder, read_json(folder / 'session.json')
+        state = read_json(folder / 'session.json')
+        state['label'] = study.get('version_names', {}).get(version_id, state['label'])
+        return folder, state
+
+    def rename_version(self, sid, vid, label):
+        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 150:
+            raise ValueError('Use a version name of 1–150 characters.')
+        with self.lock:
+            image = self.active_study(sid)
+            if vid not in image['versions']: raise ValueError('Choose a saved version.')
+            image.setdefault('version_names', {})[vid] = label.strip()
+            atomic_json(self.folder(sid) / 'study.json', image)
+        return self.version(sid, vid)[1]
+
+    def set_version_deleted(self, sid, vid, deleted):
+        """Change history membership only; all version artifacts remain recoverable."""
+        with self.lock:
+            image = self.active_study(sid)
+            self.version(sid, vid)
+            removed = image.setdefault('deleted_versions', {})
+            if deleted:
+                if vid not in image['versions']: raise ValueError('This version is already deleted.')
+                image['versions'].remove(vid); removed[vid] = time.time()
+            else:
+                if vid not in removed: raise ValueError('This version is not deleted.')
+                removed.pop(vid); image['versions'].append(vid)
+                image['versions'].sort(key=lambda v: self.version(sid, v)[1]['saved_at'])
+            atomic_json(self.folder(sid) / 'study.json', image)
+        return image
 
     def list(self):
         out = []

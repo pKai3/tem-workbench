@@ -24,7 +24,7 @@ class Classifiers:
     def catalog(self):
         families = {}
         for image in self.store.list():
-            for vid in image['versions']:
+            for vid in [*image['versions'], *image.get('deleted_versions', {})]:
                 folder, state = self.store.version(image['id'], vid)
                 if not state.get('classifier') or state.get('model_ref'):
                     continue
@@ -32,6 +32,7 @@ class Classifiers:
                     'id': 'legacy-' + image['id'], 'name': image['name'] + ' · saved classifiers'}
                 entry = families.setdefault(family['id'], {**family, 'scope': group_path(image)[:2], 'versions': []})
                 entry['versions'].append(dict(
+                    deleted=vid in image.get('deleted_versions', {}),
                     ref={'image': image['id'], 'version': vid}, label=state['label'],
                     saved_at=state['saved_at'], classes=state['classes'],
                     settings=state.get('classifier_settings') or state['settings'],
@@ -41,10 +42,14 @@ class Classifiers:
                     legacy_image=image['id'] if not state.get('training_images') else None))
         for family in families.values():
             family['versions'].sort(key=lambda v: v['saved_at'])
-        return list(families.values())
+            for number, version in enumerate(family['versions'], 1): version['number'] = number
+            family['versions'] = [v for v in family['versions'] if not v.pop('deleted')]
+        return [f for f in families.values() if f['versions']]
 
     def resolve(self, ref):
         if not isinstance(ref, dict): raise ValueError('Choose a saved classifier version.')
+        if ref.get('version') not in self.store.study(ref.get('image'))['versions']:
+            raise ValueError('Restore this deleted classifier version before using it.')
         folder, state = self.store.version(ref.get('image'), ref.get('version'))
         if not state.get('classifier'): raise ValueError('This version has no classifier.')
         expected = state.get('file_sha256', {}).get(state['classifier'])
@@ -182,7 +187,7 @@ class Classifiers:
                     not state.get('training_images') and state.get('model_training_status') == 'matches saved annotations and settings')
                 predictions.append({'version': vid, 'model_ref': state.get('model_ref') or
                                     {'image': image['id'], 'version': vid}, 'label': state['label'],
-                                    'self_trained': self_trained})
+                                    'self_trained': self_trained, 'classes': state['classes']})
         latest = predictions[-1] if predictions else None
         return {'assignment': assigned, 'latest_prediction': latest,
                 'prediction_needed': bool(assigned and (not latest or latest['model_ref'] != assigned['ref'])),

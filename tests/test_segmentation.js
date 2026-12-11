@@ -141,11 +141,11 @@ assert.equal(thumbnails.previewUrl({name:'native.dm4',path:'/native.dm4'}),null)
 assert.equal(thumbnails.previewUrl({name:'native.dm4',path:'/native.dm4',thumbnail_path:'/native.png'}),'/api/figures/thumbnail?path=%2Fnative.png');
 
 const {historyKind,historyLabel}=require('../web/segmentation.js');
-assert.equal(historyKind({label:'Imported baseline',probabilities:'p.tif'}),'Imported result');
-assert.equal(historyKind({action:'train',probabilities:'p.tif'}),'Training result');
-assert.equal(historyKind({action:'predict',probabilities:'p.tif',model_ref:a}),'Prediction');
+assert.equal(historyKind({label:'Imported baseline',probabilities:'p.tif'}),'Imported session');
+assert.equal(historyKind({action:'train',probabilities:'p.tif'}),'Trained classifier');
+assert.equal(historyKind({action:'predict',probabilities:'p.tif',model_ref:a}),'Result');
 assert.equal(historyKind({classifier:'model',model_ref:a}),'Saved strokes');
-assert.equal(historyLabel({label:'Trial 1',action:'train',probabilities:'p.tif'}),'Training result · Trial 1');
+assert.equal(historyLabel({label:'Trial 1',action:'train',probabilities:'p.tif'}),'Trained classifier · Trial 1');
 assert.equal(folderImport.inferCondition('1.5Fe_0.5k.tif').value,'0.5k');
 assert.equal(folderImport.inferCondition('3Fe_6k.tif',{magnification:{value:6000,source:'TIFF'}}).conflict,false);
 const conflict=folderImport.inferCondition('3Fe_6k.tif',{magnification:{value:'2kx',source:'Footer OCR'}});
@@ -159,3 +159,22 @@ const membershipRow={path:'/images/a.tif',study_memberships:[{id:'one',project:'
 assert.deepEqual(folderImport.memberships(membershipRow,[],'p','A').map(i=>i.id),['one']);
 assert.equal(folderImport.memberships(membershipRow,[],'p','').length,2);
 assert.equal(folderImport.memberships({path:'/images/a.tif'},[{id:'one',source:{path:'/images/a.tif',project_id:'p'},study_group:'A'}],'p','A').length,1);
+
+assert.equal(models.trainingBadge({pending:true,saved_classifier:true}).kind,'pending');
+assert.equal(models.trainingBadge({pending:false,saved_classifier:true,trained:true}).kind,'trained');
+assert.equal(models.trainingBadge({}),null);
+const modelChoices=models.classifierVersions([{name:'One',versions:[{number:1,ref:a},{number:3,ref:b}]},{name:'Other',versions:[{number:1,ref:{image:'c',version:'v1'}}]}]);
+assert.equal(models.olderVersionNotice(modelChoices[0]),'Older classifier — v1; latest is v3.');
+assert.equal(models.olderVersionNotice(modelChoices[1]),'');assert.equal(models.olderVersionNotice(modelChoices[2]),'');
+assert.equal(folderImport.inferSample('1.5W-1.5Fe_6k.tif').value,'1.5W-1.5Fe');
+assert.equal(folderImport.inferSample('3Fe_2k.tif').value,'3Fe');
+assert.equal(folderImport.inferSample('1.5Fe_0.5k.tif').value,'1.5Fe');
+assert.equal(folderImport.inferSample('field.tif',{sample:{value:'Ti alloy'}}).value,'Ti alloy');
+assert.equal(folderImport.inferSample('Alloy_field_3.tif').value,'Alloy');
+assert.deepEqual(folderImport.samplePlan([{sample:'A',checked:true,prepared:true},{sample:'B',checked:true,prepared:true},{sample:'B',checked:true,prepared:true},{sample:'C',checked:false,prepared:true}],['A']),{created:['B'],existing:['A']});
+const {isApplicationResult}=require('../web/segmentation.js');
+assert(isApplicationResult({action:'predict'}));assert(!isApplicationResult({action:'train',probabilities:'probabilities.tif'}));
+
+const comparison=require('../web/segmentation-compare.js');
+assert.deepEqual(comparison.commonClasses([{classes:['Beta','Alpha']},{classes:['Alpha','Beta','Other']},{classes:['Beta','Other']}]),['Beta']);
+assert.deepEqual(comparison.commonClasses([{classes:['A']},{classes:['B']}]),[]);

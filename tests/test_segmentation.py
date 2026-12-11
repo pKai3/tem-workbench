@@ -489,6 +489,114 @@ class SegmentationTests(unittest.TestCase):
         source.write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'source changed'):service.import_folder_image(body)
 
+    def test_version_rename_delete_restore_preserves_files_and_export_name(self):
+        vid = self.checkpoint()
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        folder, _ = service.store.version(self.sid, vid)
+        before = {p.name:p.read_bytes() for p in folder.iterdir()}
+        draft = service.store.draft(self.sid)
+        service.store.rename_version(self.sid, vid, 'Reviewed baseline')
+        with zipfile.ZipFile(io.BytesIO(service.export_checkpoint(self.sid, vid))) as archive:
+            self.assertEqual(json.loads(archive.read('session.json'))['label'], 'Reviewed baseline')
+        service.delete_version(self.sid, vid)
+        self.assertEqual(service.detail(self.sid)['versions'], [])
+        self.assertEqual(service.store.draft(self.sid), draft)
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual(service.detail(self.sid)['deleted_versions'][0]['label'], 'Reviewed baseline')
+        service.restore_deleted_version(self.sid, vid)
+        self.assertEqual(service.store.study(self.sid)['versions'], [vid])
+        self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()}, before)
+        with self.assertRaises(ValueError): service.store.rename_version(self.sid, vid, ' ')
+
+    def test_delete_models_preserves_references_and_stable_version_numbers(self):
+        first = self.model_fixture(); second = self.model_fixture()
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        with self.assertRaisesRegex(ValueError, 'assigned'): service.delete_version(self.sid, second['version'])
+        service.classifiers.assign(self.sid, 'condition', None)
+        vid, stage = service.store.stage(self.sid)
+        service.store.publish(self.sid, vid, stage, dict(classes=['Beta','Alpha'], settings=settings({}), model_ref=first, action='predict'), 'Applied result')
+        with self.assertRaisesRegex(ValueError, 'Used by saved'): service.delete_version(self.sid, first['version'])
+        service.delete_version(self.sid, vid)
+        service.delete_version(self.sid, first['version'])
+        self.assertEqual(service.classifiers.catalog()[0]['versions'][0]['number'], 2)
+        with self.assertRaisesRegex(ValueError, 'deleted'): service.classifiers.resolve(first)
+        with self.assertRaisesRegex(ValueError, 'source classifier'): service.restore_deleted_version(self.sid, vid)
+        service.restore_deleted_version(self.sid, first['version'])
+        service.restore_deleted_version(self.sid, vid)
+        service.jobs['busy'] = dict(study=self.sid, state='running', model_ref=second)
+        with self.assertRaisesRegex(ValueError, 'Finish or cancel'): service.delete_version(self.sid, second['version'])
+
+    def test_saved_version_action_uses_selected_strokes_and_settings(self):
+        draft = self.store.draft(self.sid)
+        draft['strokes'] = [dict(id='original', class_index=0, points=[[1,1],[2,2]], stroke_width=2)]
+        draft = self.store.save_draft(self.sid, draft)
+        vid, stage = self.store.stage(self.sid); atomic_json(stage/'annotations.json', draft)
+        self.store.publish(self.sid, vid, stage, dict(classes=draft['classes'],settings=draft['settings'],annotations='annotations.json'), 'Saved training')
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread = SimpleNamespace(is_alive=lambda:True)
+        self.assertTrue(service.version_draft_state(self.sid,vid)['matches'])
+        frozen=json.loads((stage.parent/vid/'annotations.json').read_text())
+        frozen['strokes'][0].update(encoded_roi=base64.b64encode(b'Iout'+bytes(60)).decode(),roi_type='Freeline',points=[[1.0,1.0],[2.0,2.0]])
+        atomic_json(stage.parent/vid/'annotations.json',frozen)
+        self.assertTrue(service.version_draft_state(self.sid,vid)['matches'])
+        changed = service.store.draft(self.sid);changed['settings']['trees']=500
+        service.store.save_draft(self.sid, changed)
+        self.assertFalse(service.version_draft_state(self.sid,vid)['matches'])
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            with self.assertRaisesRegex(ValueError,'Save a new version'): service.submit(self.sid,'gui',{'version':vid,'use_saved_version':True})
+            service.api('restore',{'study':self.sid,'version':vid})
+            job=service.submit(self.sid,'gui',{'version':vid,'use_saved_version':True,'settings':{'trees':999}})
+        request=json.loads((service.root/job['id']/'request.json').read_text())
+        frozen=json.loads(Path(request['annotations']).read_text())
+        self.assertEqual(request['settings']['trees'],200)
+        self.assertEqual(frozen['strokes'][0]['id'],draft['strokes'][0]['id'])
+        self.assertEqual(frozen['strokes'][0]['points'],draft['strokes'][0]['points'])
+        self.assertEqual(request['session'],str(self.store.folder(self.sid)/'versions'/vid))
+
+    def test_basic_study_training_and_promotion_retains_independent_original(self):
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        record=service.workflows.create('project','Simple set')
+        self.assertEqual(record['mode'],'basic')
+        service.store.organize(self.sid,{'study_group':'Simple set','sample':'A'})
+        image=service.store.study(self.sid);image['source']['project_id']='project'
+        atomic_json(service.store.folder(self.sid)/'study.json',image)
+        self.store.index=service.store.index
+        model=self.model_fixture()
+        service.workflows.trained(service.store.study(self.sid),model)
+        original={p.relative_to(service.store.folder(self.sid)):p.read_bytes() for p in service.store.folder(self.sid).rglob('*') if p.is_file()}
+        promoted=service.workflows.promote('project','Simple set','Advanced copy')
+        self.assertEqual(promoted['mode'],'advanced')
+        copies=[s for s in service.store.list() if s.get('study_group')=='Advanced copy']
+        self.assertEqual(len(copies),1);self.assertNotEqual(copies[0]['id'],self.sid)
+        self.assertEqual(promoted['model_ref']['image'],copies[0]['id'])
+        self.assertEqual({p.relative_to(service.store.folder(self.sid)):p.read_bytes() for p in service.store.folder(self.sid).rglob('*') if p.is_file()},original)
+        copy_draft=service.store.draft(copies[0]['id']);copy_draft['settings']['trees']=50
+        service.store.save_draft(copies[0]['id'],copy_draft)
+        self.assertEqual(service.store.draft(self.sid)['settings']['trees'],200)
+        with self.assertRaisesRegex(ValueError,'cannot become Basic'): service.workflows.create('project','Advanced copy')
+        with self.assertRaisesRegex(ValueError,'Only Basic'): service.workflows.promote('project','Advanced copy','Again')
+        restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual(restarted.workflows.get(restarted.store.study(self.sid))['mode'],'basic')
+
+    def test_comparison_supports_four_results_and_independent_image_geometry(self):
+        versions=[self.checkpoint() for _ in range(4)]
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        data=service.compare_items([{'image':self.sid,'version':v} for v in versions],'Beta','same')
+        self.assertEqual(len(data['entries']),4);self.assertTrue(data['same_image'])
+        other=service.store.create(self.root,'Different size',np.zeros((10,20),np.uint8),
+            {'pixel_width':2,'pixel_height':3,'unit':'nm'},{},['Beta','Alpha'])
+        vid,stage=service.store.stage(other['id']);a=np.ones((10,20),np.float32)*.25
+        Image.fromarray(a).save(stage/'probabilities.tif',save_all=True,append_images=[Image.fromarray(1-a)])
+        service.store.publish(other['id'],vid,stage,dict(classes=['Beta','Alpha'],settings=settings({}),probabilities='probabilities.tif'),'Other result')
+        items=[{'image':self.sid,'version':versions[0]},{'image':other['id'],'version':vid}]
+        data=service.compare_items(items,'Beta','different')
+        self.assertFalse(data['same_image']);self.assertEqual(data['entries'][1]['study']['width'],20)
+        self.assertEqual(data['entries'][1]['study']['calibration']['pixel_height'],3)
+        self.assertEqual(sum(data['entries'][1]['hist']),200)
+        with self.assertRaisesRegex(ValueError,'different image'):service.compare_items([items[0],items[0]],'Beta','different')
+        with self.assertRaisesRegex(ValueError,'one image'):service.compare_items(items,'Beta','same')
+        with self.assertRaisesRegex(ValueError,'two, three or four'):service.compare_items(items[:1],'Beta','same')
+
     def test_missing_fiji_reports_setup_and_official_download(self):
         self.store.index['runtime']={'executable':str(self.root/'missing-fiji')};self.store.save_index()
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
