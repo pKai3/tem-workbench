@@ -1,6 +1,7 @@
 """One owned Fiji process, durable jobs and a local scripting bridge."""
 from __future__ import annotations
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,8 @@ import numpy as np
 from PIL import Image
 
 from .store import (Store, FEATURES, atomic_json, read_json, settings, signature,
-                    safe_file, annotations)
+                    safe_file, annotations, digest)
+from .classifiers import Classifiers, group_path
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -26,6 +28,7 @@ class Segmentation:
     def __init__(self, app):
         self.app = app
         self.store = Store(app.config_path)
+        self.classifiers = Classifiers(self.store)
         self.root = Path(app.config_path).with_name('.tem-segmentation-runtime')
         self.lock = threading.RLock()
         self.jobs = {}
@@ -33,6 +36,8 @@ class Segmentation:
         self.active = None
         self.thread = None
         self.closing = False
+        self.prepared = {}
+        self.image_sources = {}
         if self.root.exists():
             for p in sorted(self.root.glob('*/job.json')):
                 job = read_json(p)
@@ -87,7 +92,19 @@ class Segmentation:
 
     def status(self):
         with self.lock:
-            return {'runtime': self.configuration(), 'studies': self.store.list(),
+            images = self.store.list()
+            image_status = {s['id']: self.classifiers.image_status(s) for s in images}
+            for image in images:
+                draft = self.store.draft(image['id'])
+                image_status[image['id']]['training'] = {
+                    'classes': draft['classes'], 'revision': draft['revision'],
+                    'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
+                    'strokes': len(draft['strokes']),
+                    'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
+            return {'runtime': self.configuration(), 'studies': images,
+                    'classifiers': self.classifiers.catalog(),
+                    'assignments': copy.deepcopy(self.store.index.get('classifier_assignments', {})),
+                    'image_status': image_status,
                     'jobs': copy.deepcopy(list(self.jobs.values())[-100:]), 'active': self.active,
                     'features': FEATURES}
 
@@ -103,19 +120,156 @@ class Segmentation:
         if self.detail(sid)['editing_in_fiji']: raise ValueError('Return from Fiji before editing strokes in Workbench.')
         return self.store.save_draft(sid, body)
 
+    def images(self, body):
+        from tem_workbench.storage.folder_paths import source_roots
+        listing = self.app.figure_listing({'project': body.get('project')})
+        engine_ids = {str(Path(path).resolve()): key for key, path in self.app.engine.files.items()}
+        rows, folders = [], set()
+        roots = [Path(r['path']).expanduser().resolve() for r in source_roots(self.app.engine.sources)]
+        for item in listing['images']:
+            path = str(Path(item['path']).resolve())
+            key = engine_ids.get(path) or 'figure-' + hashlib.sha256(path.encode()).hexdigest()[:24]
+            parent = Path(path).parent
+            row = {**item, 'id': key, 'parent_folder': str(parent), 'requires_preparation': key not in self.app.engine.files}
+            self.image_sources[key] = row; rows.append(row)
+            for folder in [parent, *parent.parents]:
+                if not any(folder.is_relative_to(root) for root in roots): break
+                folders.add(str(folder))
+        return {'images': rows, 'folders': sorted(folders)}
+
+    def folder_plan(self, body):
+        """Preview selected project files and proposed grouping without importing pixels."""
+        folder = Path(body['folder']).expanduser().resolve()
+        listing = self.images(body)
+        if str(folder) not in listing['folders']: raise ValueError('Choose a folder from this project.')
+        selected = body.get('file_ids')
+        if selected is not None and (not isinstance(selected, list) or not selected or len(set(selected)) != len(selected)):
+            raise ValueError('Select distinct images for this sample.')
+        rows = []
+        for item in listing['images']:
+            parent = Path(item['path']).parent
+            if not parent.is_relative_to(folder) or (not body.get('subfolders', True) and parent != folder): continue
+            if selected is not None and item['id'] not in selected: continue
+            parts = parent.relative_to(folder).parts
+            condition = parts[0] if body.get('conditions_from_folders', True) and parts else body.get('condition', '')
+            rows.append({**item, 'condition': condition})
+        if selected is not None and set(selected) != {r['id'] for r in rows}:
+            raise ValueError('Selected images changed or are outside this folder. Rescan the project.')
+        if not rows: raise ValueError('No supported images selected in this folder.')
+        if len(rows) > 250: raise ValueError('Import up to 250 images at a time.')
+        return {'sample': body.get('sample') or folder.name, 'folder': str(folder), 'images': rows}
+
+    def import_folder_image(self, body):
+        """A retry retains completed imports; existing images and their drafts stay untouched."""
+        prepared = self.prepared.get(body.get('preparation_token'))
+        if not prepared or prepared['file_id'] != body.get('file_id'):
+            raise ValueError('Review this source image again before importing.')
+        target_path = self.source_path(body['file_id'])
+        if digest(target_path) != prepared['inspection']['sha256']:
+            raise ValueError('The source changed after preparation. Review its crop again.')
+        roi = body.get('roi') or [0, 0, prepared['inspection']['width'], prepared['inspection']['content_height']]
+        for image in self.store.list():
+            source = image['source']
+            if (source.get('path') == str(target_path) and source.get('roi') == roi
+                and source.get('preparation', {}).get('sha256') == prepared['inspection']['sha256']
+                and all(image.get(k, '') == body.get(k, '') for k in ('study_group', 'sample', 'condition'))):
+                return {'image': image, 'existing': True}
+        return {'image': self.create(body), 'existing': False}
+
+    def source_path(self, file_id):
+        row = self.image_sources.get(file_id)
+        path = Path(row['path']) if row else self.app.engine.files.get(file_id)
+        if not path or not self.app.engine.allowed_path(path):
+            raise ValueError('Choose an image from a configured project.')
+        if row:
+            from tem_workbench.storage import folder_paths
+            from tem_workbench.storage.mode_folders import scope_allows, output_scope_allows
+            roots = folder_paths.source_roots(self.app.engine.sources)
+            outputs = folder_paths.output_folders(self.app.engine.sources, self.app.config['output_root'])
+            if not any(Path(path).resolve().is_relative_to(Path(root['path']).resolve())
+                       and scope_allows(Path(path).parent, folder_paths.folder_scope(root, 'figures'))
+                       and output_scope_allows(Path(path).parent, outputs, folder_paths.folder_scope(root, 'figures'))
+                       for root in roots):
+                raise ValueError('This image is excluded by Figures & Segmentation folder settings. Rescan images.')
+        return Path(path).resolve()
+
+    def prepare(self, body):
+        """Reuse Figures inspection; keep its metadata and source identity for review."""
+        from tem_workbench.figures import creator
+        file_id = body['file_id']
+        with self.app.lock:
+            path = self.source_path(file_id)
+        inspected = creator.inspect_image(path, dm_reader=self.app.engine.dm_reader)
+        scale = inspected.get('pixel_size_nm')
+        basis = inspected.get('pixel_size_source')
+        if not scale and inspected.get('scale_nm') and inspected.get('bar_px'):
+            scale = inspected['scale_nm'] / inspected['bar_px']
+            basis = inspected.get('scale_source')
+        # Keep a user's existing calibration in preference to a fresh OCR estimate.
+        info = None
+        try:
+            with self.app.lock:
+                info = self.app.engine.load(file_id)['info']
+        except ValueError:
+            pass
+        if info:
+            if info['image_kind'] != 'real_space': raise ValueError('Choose a real-space image.')
+            scale = info['pixel_x_nm']; basis = 'Current Workbench calibration'
+        token = uuid.uuid4().hex
+        record = dict(file_id=file_id, path=str(path), inspection=inspected)
+        preview = creator.original_preview(path, dm_reader=self.app.engine.dm_reader) if body.get('preview', True) else None
+        with self.lock:
+            self.prepared[token] = record
+            while len(self.prepared) > 256: self.prepared.pop(next(iter(self.prepared)))
+        return dict(token=token, inspection=inspected, preview=preview,
+                    roi=[0, 0, inspected['width'], inspected['content_height']],
+                    pixel_size_nm=scale, calibration_basis=basis)
+
     def create(self, body):
         with self.app.lock:
-            image = self.app.engine.load(body['file_id'])
-            info = image['info']
-            if info['image_kind'] != 'real_space': raise ValueError('Choose a real-space image.')
-            arr = image['array']; h, w = arr.shape
-            roi = [int(v) for v in body.get('roi', [0, 0, w, h])]
+            file_id = body['file_id']
+            token = body.get('preparation_token')
+            if token:
+                prepared = self.prepared.get(token)
+                if not prepared or prepared['file_id'] != file_id:
+                    raise ValueError('Review this source image again before creating the study.')
+                path = Path(prepared['path'])
+                inspected = prepared['inspection']
+                if self.source_path(file_id) != path or digest(path) != inspected['sha256']:
+                    raise ValueError('The source changed after preparation. Review its crop again.')
+                if path.suffix.lower() == '.dm4':
+                    arr, _ = self.app.engine.read_dm4(path)
+                else:
+                    from tem_workbench.storage import raster_images
+                    arr = raster_images.read(path)
+                info = {**self.image_sources.get(file_id, {}), **self.app.engine.file_rows.get(file_id, {}), 'id': file_id,
+                        'name': path.stem, 'path': str(path), 'image_kind': 'real_space',
+                        'preparation': {**inspected, 'pipeline': 'Figures inspection',
+                                        'calibration_basis': body.get('calibration_basis', 'Reviewed by user')}}
+                calibration = body['calibration']
+                default_roi = [0, 0, inspected['width'], inspected['content_height']]
+            else:
+                if file_id not in self.app.engine.files and file_id in self.image_sources:
+                    raise ValueError('Enable Figures crop & metadata preparation for this image.')
+                image = self.app.engine.load(file_id)
+                info = image['info']
+                if info['image_kind'] != 'real_space': raise ValueError('Choose a real-space image.')
+                arr = image['array']
+                calibration = {'pixel_width': info['pixel_x_nm'], 'pixel_height': info['pixel_y_nm'], 'unit': 'nm'}
+                default_roi = [0, 0, arr.shape[1], arr.shape[0]]
+            if arr.ndim != 2: raise ValueError('Choose a single 2D grayscale image.')
+            h, w = arr.shape
+            roi = [int(v) for v in body.get('roi', default_roi)]
+            if len(roi) != 4: raise ValueError('Enter x, y, width and height for the crop.')
             x, y, cw, ch = roi
             if x < 0 or y < 0 or cw < 2 or ch < 2 or x + cw > w or y + ch > h: raise ValueError('Crop must lie within the source image.')
-            study = self.store.create(self.app.engine.output_for(body['file_id']), body.get('name') or info['name'],
-                                     arr[y:y+ch, x:x+cw].copy(),
-                                     {'pixel_width': info['pixel_x_nm'], 'pixel_height': info['pixel_y_nm'], 'unit': 'nm'},
-                                     {**info, 'roi': roi}, body.get('classes', ['Beta', 'Bright alpha', 'Other alpha']))
+            if file_id in self.image_sources:
+                from tem_workbench.storage.folder_paths import output_folder
+                output = output_folder(self.app.engine.sources, self.app.config['output_root'], source_id=info.get('source_id'))
+            else: output = self.app.engine.output_for(file_id)
+            study = self.store.create(output, body.get('name') or info['name'],
+                                     arr[y:y+ch, x:x+cw].copy(), calibration,
+                                     {**info, 'roi': roi}, body.get('classes', ['Class 1', 'Class 2']))
             return self.store.organize(study['id'], body)
 
     def import_session(self, body):
@@ -144,22 +298,49 @@ class Segmentation:
             parent = body.get('version') or draft.get('parent_version')
             session, state = self.store.version(sid, parent) if parent else (None, None)
             model_session, model_state = session, state
+            model_ref = body.get('model_ref') if action == 'predict' else None
+            if model_ref:
+                model_session, model_state = self.classifiers.resolve(model_ref)
+                if group_path(self.store.study(model_ref['image']))[:2] != group_path(study)[:2]:
+                    raise ValueError('Choose a classifier in this study.')
             seen = set()
             while model_state and not model_state.get('classifier') and model_state.get('parent') not in seen:
                 ancestor = model_state.get('parent')
                 if not ancestor: break
                 seen.add(ancestor)
                 model_session, model_state = self.store.version(sid, ancestor)
-            if action in ('decode', 'predict') and not session: raise ValueError('Choose a saved checkpoint.')
+            if action in ('decode', 'predict') and not (session or model_ref): raise ValueError('Choose a saved checkpoint.')
+            training = []
             if action == 'train':
-                counts = [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]
+                selected = body.get('training_images', [sid])
+                if not isinstance(selected, list) or not selected or len(selected) > 100 or len(set(selected)) != len(selected):
+                    raise ValueError('Select 1–100 distinct training images.')
+                for image_id in selected:
+                    image = self.store.study(image_id)
+                    data = copy.deepcopy(self.store.draft(image_id))
+                    if group_path(image)[:2] != group_path(study)[:2]:
+                        raise ValueError('Training images must belong to the same study.')
+                    if self.detail(image_id)['editing_in_fiji'] or self.detail(image_id)['decoding']:
+                        raise ValueError('Finish importing or editing the selected training images in Fiji first.')
+                    if data['classes'] != draft['classes']:
+                        raise ValueError('Training images must use the same class names in the same order: ' + image['name'])
+                    if not data['strokes']: raise ValueError('Selected image has no training strokes: ' + image['name'])
+                    annotations(data, image['width'], image['height'])
+                    training.append((image, data))
+                counts = [sum(s['class_index'] == c for _, data in training for s in data['strokes']) for c in range(len(draft['classes']))]
                 if not all(counts): raise ValueError('Add at least one stroke to every class before training.')
             cfg = settings(body.get('settings') or draft['settings'])
-            if action == 'predict': cfg = state.get('classifier_settings') or state['settings']
+            if action == 'predict':
+                prediction_state = model_state if model_ref else state
+                if not prediction_state.get('classifier'): raise ValueError('Choose a trained classifier.')
+                cfg = prediction_state.get('classifier_settings') or prediction_state['settings']
             job_id = uuid.uuid4().hex
             jobfolder = self.root / job_id; jobfolder.mkdir(parents=True)
             output = jobfolder / 'output'; output.mkdir()
             frozen = {**draft, 'settings': cfg}
+            # Prediction never copies the model's source-image ROIs onto another image.
+            if model_ref and frozen['classes'] != model_state['classes']:
+                frozen = {**frozen, 'classes': model_state['classes'], 'strokes': []}
             atomic_json(jobfolder / 'annotations.json', frozen)
             request = {'action': action, 'output': str(output), 'image': str(self.store.folder(sid) / 'source.tif'),
                        'calibration': study['calibration'], 'source': study['source'], 'settings': cfg,
@@ -168,12 +349,43 @@ class Segmentation:
             if session: request['session'] = str(session)
             if action in ('checkpoint', 'gui') and model_state and model_state.get('classifier'):
                 request['model_session'] = str(model_session)
-            if action == 'predict': request['training_signature'] = state.get('classifier_training_signature') or state.get('training_signature')
+            if action == 'predict':
+                request['training_signature'] = prediction_state.get('classifier_training_signature') or prediction_state.get('training_signature')
+                if model_ref:
+                    request['model_session'] = str(model_session)
+                    request['model_ref'] = model_ref
+                    request['annotations'] = str(jobfolder / 'annotations.json')
             if action not in ('decode', 'predict'): request['annotations'] = str(jobfolder / 'annotations.json')
+            training_records = []
+            family = None
+            if action == 'train':
+                family = self.classifiers.family(sid, body.get('classifier_id'), body.get('classifier_name'))
+                inputs = jobfolder / 'training'; inputs.mkdir()
+                for i, (image, data) in enumerate(training):
+                    image_file = inputs / f'{i:03d}.tif'
+                    shutil.copy2(self.store.folder(image['id']) / 'source.tif', image_file)
+                    data = {**data, 'settings': cfg}
+                    annotation_file = inputs / f'{i:03d}.json'; atomic_json(annotation_file, data)
+                    training_records.append(dict(image_id=image['id'], name=image['name'],
+                        group=group_path(image), source=image['source'], calibration=image['calibration'],
+                        width=image['width'], height=image['height'], revision=data['revision'],
+                        annotation_sha256=digest(annotation_file), image_sha256=digest(image_file),
+                        stroke_signature=signature({k: data[k] for k in ('classes', 'strokes')}),
+                        stroke_counts=[sum(s['class_index'] == c for s in data['strokes']) for c in range(len(data['classes']))],
+                        image=f'{i:03d}.tif', annotations=f'{i:03d}.json'))
+                atomic_json(inputs / 'manifest.json', {'images': training_records, 'classes': draft['classes'], 'settings': cfg})
+                request['training_signature'] = signature({'images': training_records, 'classes': draft['classes'], 'settings': cfg})
+                request['training_inputs'] = [{'image': str(inputs / r['image']), 'annotations': str(inputs / r['annotations'])} for r in training_records]
+                with zipfile.ZipFile(output / 'training_inputs.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+                    for path in inputs.iterdir(): archive.write(path, path.name)
             atomic_json(jobfolder / 'request.json', request)
             job = dict(id=job_id, study=sid, action=action, label=body.get('label') or action.title(), parent=parent,
                        state='queued', stage='Queued', created_at=time.time(), settings=cfg,
                        training_signature=request['training_signature'], runtime=runtime, draft_revision=draft['revision'])
+            if family: job.update(classifier_family=family, training_images=training_records)
+            if model_ref: job['model_ref'] = copy.deepcopy(model_ref)
+            elif action in ('predict', 'checkpoint') and model_state and model_state.get('classifier'):
+                job['model_ref'] = model_state.get('model_ref') or {'image': sid, 'version': model_state['id']}
             self.jobs[job_id] = job; self._write(job)
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._work, name='fiji-segmentation', daemon=True); self.thread.start()
@@ -233,9 +445,14 @@ class Segmentation:
             if state.get('probabilities'):
                 self.store.check_probabilities(output / state['probabilities'], state['classes'], (study['height'], study['width']))
             state['parent'] = job.get('parent'); state['job'] = job['id']
+            if job.get('classifier_family'):
+                state.update(classifier_family=job['classifier_family'], training_images=job['training_images'],
+                             training_inputs='training_inputs.zip', model_training_status='matches saved multi-image training snapshots')
+                state['training_pixel_counts'] = read_json(output / 'training_counts.json')
+            if job.get('model_ref'): state['model_ref'] = job['model_ref']
             vid, stage = self.store.stage(job['study'])
             try:
-                for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities'):
+                for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities', 'training_inputs'):
                     if state.get(key): shutil.copy2(safe_file(output, state[key]), stage / state[key])
                 self.store.publish(job['study'], vid, stage, state, job['label']); job['version'] = vid
                 draft = self.store.draft(job['study'])
@@ -298,6 +515,11 @@ class Segmentation:
             return self.configuration()
         if action == 'configure': return self.configure(body)
         if action == 'organize': return self.store.organize(sid, body)
+        if action == 'assign': return self.classifiers.assign(sid, body['level'], body.get('model_ref'))
+        if action == 'images': return self.images(body)
+        if action == 'folder-plan': return self.folder_plan(body)
+        if action == 'folder-import': return self.import_folder_image(body)
+        if action == 'prepare': return self.prepare(body)
         if action == 'create': return self.create(body)
         if action == 'import': return self.import_session(body)
         if action == 'draft': return self.save_draft(sid, body['draft'])
@@ -312,4 +534,5 @@ class Segmentation:
             data = read_json(folder / state['annotations'])
             return self.store.save_draft(sid, {**data, 'revision': draft['revision'], 'parent_version': body['version']})
         if action == 'compare': return self.store.comparison(sid, body['versions'], body['channel'])
+        if action == 'result': return self.store.result(sid, body['version'])
         raise ValueError('Unknown segmentation request.')

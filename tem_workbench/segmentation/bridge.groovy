@@ -1,4 +1,4 @@
-// @Parameter requests are passed by the Fiji command-line script runner.
+// Requests are passed by the Fiji command-line script runner.
 // This bridge owns its Weka object. It never attaches to another Fiji process.
 #@ String request
 
@@ -25,6 +25,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import javax.swing.SwingUtilities
 import javax.swing.JButton
+import weka.core.Instances
 
 def config = new JsonSlurper().parse(new File(request))
 File output = new File(config.output as String); output.mkdirs()
@@ -85,9 +86,9 @@ try {
         forest
     }
     segmenter.setClassifier(newForest())
-    def decoded = []
-    if(draft != null) {
-        draft.strokes.each { stroke ->
+    def decodeStrokes = { data ->
+        def result = []
+        data.strokes.each { stroke ->
             def roi
             if(stroke.encoded_roi) roi = new RoiDecoder(Base64.decoder.decode(stroke.encoded_roi as String), stroke.id as String).roi
             else {
@@ -98,9 +99,12 @@ try {
             }
             if(roi == null) throw new IllegalArgumentException('Unreadable stroke')
             roi.setName(stroke.id as String)
-            decoded.add([class_index:stroke.class_index as int, roi:roi])
+            result.add([class_index:stroke.class_index as int, roi:roi])
         }
-    } else if(source.rois) {
+        result
+    }
+    def decoded = draft != null ? decodeStrokes(draft) : []
+    if(draft == null && source.rois) {
         def zip = new ZipFile(new File(config.session as String, source.rois as String))
         try {
             source.traces.each { r ->
@@ -114,7 +118,7 @@ try {
             }
         } finally {zip.close()}
     }
-    decoded.each {r -> segmenter.addExample(r.class_index, r.roi, 1)}
+    if(!config.training_inputs)decoded.each {r -> segmenter.addExample(r.class_index, r.roi, 1)}
     def capture = { model ->
         def strokes=[]
         for(int c=0;c<model.numOfClasses;c++) {
@@ -162,7 +166,9 @@ try {
         if(model.trainHeader != null && model.saveClassifier(new File(output,'classifier.model').absolutePath)) {
             state.classifier='classifier.model'
             // ARFF extraction can be expensive; it is optional, never used instead of the ROIs.
-            if(trained && model.saveData(new File(output,'training_data.arff').absolutePath))state.training_data='training_data.arff'
+            if(config.training_inputs) {
+                if(new File(output,'training_data.arff').exists())state.training_data='training_data.arff'
+            } else if(trained && model.saveData(new File(output,'training_data.arff').absolutePath))state.training_data='training_data.arff'
         }
         if(new File(output,'probabilities.tif').exists())state.probabilities='probabilities.tif'
         atomic(new File(output,'session.json'),state)
@@ -184,11 +190,42 @@ try {
         }
     } else if(action in ['train','predict']) {
         if(action == 'train') {
+            if(config.training_inputs) {
+                Instances pooled = null
+                def counts = []
+                config.training_inputs.eachWithIndex { item, index ->
+                    progress('Calculating training features · image '+(index+1)+' of '+config.training_inputs.size())
+                    def sampleImage = IJ.openImage(item.image as String)
+                    if(sampleImage == null || sampleImage.stackSize != 1)throw new IllegalArgumentException('Unreadable training image')
+                    def sample = new WekaSegmentation(sampleImage)
+                    sample.setNumOfClasses(classes.size())
+                    classes.eachWithIndex {name,c -> sample.setClassLabel(c,name as String)}
+                    applySettings(sample)
+                    def data = new JsonSlurper().parse(new File(item.annotations as String))
+                    if(data.classes != classes)throw new IllegalArgumentException('Training class order differs')
+                    decodeStrokes(data).each {r -> sample.addExample(r.class_index,r.roi,1)}
+                    if(!sample.featureStackArray.updateFeaturesMT())throw new IllegalStateException('Feature calculation failed')
+                    Instances instances = sample.createTrainingInstances()
+                    if(instances == null || instances.numInstances()==0)throw new IllegalStateException('Training image has no labelled pixels')
+                    if(pooled == null)pooled = new Instances(instances,0)
+                    if(!pooled.equalHeaders(instances))throw new IllegalStateException('Training feature headers differ')
+                    for(int i=0;i<instances.numInstances();i++)pooled.add(instances.instance(i))
+                    counts.add(instances.numInstances())
+                    sampleImage.close()
+                }
+                // No current-image traces here: the frozen inputs already include them.
+                segmenter.setLoadedTrainingData(pooled)
+                if(!segmenter.setTrainHeader(new Instances(pooled,0)))throw new IllegalStateException('Cannot restore pooled class header')
+                segmenter.setUpdateFeatures(false)
+                if(!segmenter.writeDataToARFF(pooled,new File(output,'training_data.arff').absolutePath))throw new IOException('Training data save failed')
+                atomic(new File(output,'training_counts.json'),[per_image:counts,total:pooled.numInstances()])
+            }
             progress('Calculating features and training classifier')
             if(!segmenter.trainClassifier())throw new IllegalStateException('Weka training failed; check class examples and feature availability')
+            if(config.training_inputs)decoded.each {r -> segmenter.addExample(r.class_index,r.roi,1)}
         } else {
             progress('Loading classifier')
-            if(!source.classifier || !segmenter.loadClassifier(new File(config.session as String,source.classifier as String).absolutePath))throw new IllegalStateException('Classifier cannot be restored')
+            if(!modelSource.classifier || !segmenter.loadClassifier(new File(modelFolder as String,modelSource.classifier as String).absolutePath))throw new IllegalStateException('Classifier cannot be restored')
             def actual=(0..<segmenter.numOfClasses).collect{segmenter.getClassLabel(it)}
             if(actual != classes)throw new IllegalStateException('Classifier class order differs from the checkpoint')
         }
@@ -196,8 +233,9 @@ try {
         def probabilities=segmenter.applyClassifier(image,(config.threads ?: 2) as int,true)
         if(probabilities == null || probabilities.stackSize != classes.size())throw new IllegalStateException('Prediction failed')
         probabilities.setCalibration(image.calibration.copy())
+        progress('Saving classifier and probability maps')
         if(!new FileSaver(probabilities).saveAsTiffStack(new File(output,'probabilities.tif').absolutePath))throw new IOException('Probability save failed')
-        save(segmenter,action=='train' || source.model_training_status=='matches saved annotations and settings')
+        save(segmenter,action=='train' || (!config.model_ref && source.model_training_status=='matches saved annotations and settings'))
     } else if(action == 'gui') {
         progress('Opening Fiji annotation editor')
         def oldFrames=java.awt.Frame.frames.toList()

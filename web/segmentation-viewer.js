@@ -8,15 +8,21 @@
   const dx=(event.deltaX||0)*unit,dy=(event.deltaY||0)*unit;
   return{zoom:Boolean(event.ctrlKey||event.metaKey||(mode==='mouse'?!event.shiftKey:event.shiftKey)),dx,dy,delta:dy||dx};
  }
- function zoomAt(view,factor,anchor,width,height){
-  const scale=Math.max(.02,Math.min(32,view.scale*factor)),x=anchor[0]-width/2,y=anchor[1]-height/2;
+ const minimumZoom=(width,height,imageWidth,imageHeight)=>.9*Math.min(width/imageWidth,height/imageHeight);
+ function constrainView(view,width,height,imageWidth,imageHeight){
+  const minimum=minimumZoom(width,height,imageWidth,imageHeight),scale=Math.max(minimum,Math.min(Math.max(32,minimum/.9),view.scale));
+  const center=(value,size,viewport)=>{const half=viewport/(2*scale);return half>=size/2?size/2:Math.max(half,Math.min(size-half,value))};
+  return{cx:center(view.cx,imageWidth,width),cy:center(view.cy,imageHeight,height),scale};
+ }
+ function zoomAt(view,factor,anchor,width,height,minimum=.02){
+  const scale=Math.max(minimum,Math.min(Math.max(32,minimum/.9),view.scale*factor)),x=anchor[0]-width/2,y=anchor[1]-height/2;
   return{cx:view.cx+x/view.scale-x/scale,cy:view.cy+y/view.scale-y/scale,scale};
  }
  let navigationFallback='trackpad';
  function getNavigation(fallback=navigationFallback){try{return localStorage.getItem('tem-segmentation-navigation')==='mouse'?'mouse':localStorage.getItem('tem-segmentation-navigation')==='trackpad'?'trackpad':fallback}catch{return fallback}}
  function setNavigation(mode){navigationFallback=mode==='mouse'?'mouse':'trackpad';try{localStorage.setItem('tem-segmentation-navigation',navigationFallback)}catch{}window.dispatchEvent(new CustomEvent('segmentation-navigation',{detail:navigationFallback}))}
  function zoomControl(name,onchange){const label=document.createElement('label'),select=document.createElement('select');label.textContent='Zoom';select.setAttribute('aria-label',name);for(const [value,text]of[['fit','Fit'],...[10,25,50,75,100,150,200,400,800,1600,3200].map(v=>[String(v),v+'%']),['custom','Custom']]){const o=document.createElement('option');o.value=value;o.textContent=text;o.disabled=value==='custom';select.append(o)}select.onchange=()=>onchange(select.value);label.append(select);return{label,select}}
- function syncZoom(select,scale,fit){const percent=scale*100,preset=[...select.options].find(o=>o.value!=='fit'&&o.value!=='custom'&&Math.abs(Number(o.value)-percent)<.01);select.querySelector('[value=custom]').textContent=Number(percent.toFixed(1))+'%';select.value=fit?'fit':preset?.value||'custom'}
+ function syncZoom(select,scale,fit,minimum=.02){const percent=scale*100;for(const o of select.options)if(o.value!=='fit'&&o.value!=='custom')o.disabled=Number(o.value)/100<minimum-1e-10;const preset=[...select.options].find(o=>o.value!=='fit'&&o.value!=='custom'&&Math.abs(Number(o.value)-percent)<.01);select.querySelector('[value=custom]').textContent=Number(percent.toFixed(1))+'%';select.value=fit?'fit':preset?.value||'custom'}
  function tiff(bytes,width,height,metadata){
   const encode=s=>new TextEncoder().encode(s+'\0'),desc=encode('ImageJ=1.54p\nunit='+metadata.calibration.unit+'\nsegmentation='+JSON.stringify(metadata)+'\n');
   const tags=[256,257,258,259,262,270,273,277,278,279,282,283,296,339],start=8+2+tags.length*12+4,descAt=start,xAt=(descAt+desc.length+1)&~1,yAt=xAt+8,dataAt=yAt+8;
@@ -28,7 +34,7 @@
   return buffer;
  }
  function download(name,blob){const link=document.createElement('a'),url=URL.createObjectURL(blob);link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000)}
- if(typeof module==='object')module.exports={area,threshold,tiff,wheelAction,zoomAt};
+ if(typeof module==='object')module.exports={area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView};
  if(typeof document==='undefined')return;
  async function pixels(base64){const image=new Image();image.src='data:image/png;base64,'+base64;await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0);const rgba=ctx.getImageData(0,0,c.width,c.height).data;return{image,gray:Uint8Array.from({length:c.width*c.height},(_,i)=>rgba[i*4])}}
  async function mount(root,data,isCurrent=()=>true){
@@ -61,9 +67,11 @@
   function metadata(){return{study:data.study,channel:data.channel,versions:versions.map((v,i)=>({id:v.id,label:v.label,model_sha256:v.model_sha256,training_signature:v.training_signature,settings:v.settings,cutoff_percent:cuts[i],selected_area_percent:area(v.hist,cuts[i])})),calibration:data.study.calibration,scope:'complete specimen ROI',exported_at:new Date().toISOString()}}
   function paint(index,target,display=mode){const ctx=target.getContext('2d');target.width=w;target.height=h;const im=ctx.createImageData(w,h),out=im.data,scores=versions[index].gray;for(let p=0;p<raw.gray.length;p++){const g=raw.gray[p],selected=scores[p]>=cuts[index];let r=g,green=g,b=g;if(display==='mask')r=green=b=selected?255:0;else if(display==='probability')r=green=b=Math.round(scores[p]*2.55);else if(display==='difference'&&index===1){const aa=versions[0].gray[p]>=cuts[0],bb=versions[1].gray[p]>=cuts[1];if(aa!==bb){r=aa?255:50;green=aa?70:220;b=aa?200:255}}else if(selected){r=Math.round(g*(1-opacity));green=Math.round(g*(1-opacity)+189*opacity);b=Math.round(g*(1-opacity)+140*opacity)}out[p*4]=r;out[p*4+1]=green;out[p*4+2]=b;out[p*4+3]=255}ctx.putImageData(im,0,0)}
   function compute(){versions.forEach((v,i)=>{paint(i,buffers[i]);captions[i].textContent=`Whole-field selected area: ${area(v.hist,cuts[i]).toFixed(2)}% · cutoff ${cuts[i]}%`});renderCharts();schedule()}
-  function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
-  function draw(){raf=0;canvases.forEach((canvas,i)=>{const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,cw=Math.round(rect.width*dpr),ch=Math.round(rect.height*dpr);if(!cw||!ch)return;if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);const scale=view.scale||Math.min(rect.width/w,rect.height/h);if(i===0)syncZoom(zoomPicker.select,scale,!view.scale);ctx.translate(rect.width/2,rect.height/2);ctx.scale(scale,scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=scale<1;ctx.drawImage(buffers[blink&&i===1?0:i],0,0)})}
-  function zoom(factor,anchor,canvas=canvases[0]){const rect=canvas.getBoundingClientRect(),scale=view.scale||Math.min(rect.width/w,rect.height/h);Object.assign(view,zoomAt({...view,scale},factor,anchor||[rect.width/2,rect.height/2],rect.width,rect.height));schedule()}
+  function viewport(){return{width:Math.max(...canvases.map(c=>c.clientWidth)),height:Math.max(...canvases.map(c=>c.clientHeight))}}
+  function constrain(){const box=viewport();if(!box.width||!box.height)return;if(view.scale)Object.assign(view,constrainView(view,box.width,box.height,w,h));else{view.cx=w/2;view.cy=h/2}}
+  function schedule(){constrain();if(!raf)raf=requestAnimationFrame(draw)}
+  function draw(){raf=0;constrain();const box=viewport();canvases.forEach((canvas,i)=>{const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,cw=Math.round(rect.width*dpr),ch=Math.round(rect.height*dpr);if(!cw||!ch)return;if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);const scale=view.scale||Math.min(rect.width/w,rect.height/h);if(i===0)syncZoom(zoomPicker.select,scale,!view.scale,minimumZoom(box.width,box.height,w,h));ctx.translate(rect.width/2,rect.height/2);ctx.scale(scale,scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=scale<1;ctx.drawImage(buffers[blink&&i===1?0:i],0,0)})}
+  function zoom(factor,anchor,canvas=canvases[0]){const rect=canvas.getBoundingClientRect(),box=viewport(),scale=view.scale||Math.min(rect.width/w,rect.height/h);Object.assign(view,zoomAt({...view,scale},factor,anchor||[rect.width/2,rect.height/2],rect.width,rect.height,minimumZoom(box.width,box.height,w,h)));schedule()}
   canvases.forEach(canvas=>{let drag=null;const scale=()=>view.scale||Math.min(canvas.clientWidth/w,canvas.clientHeight/h);canvas.onpointerdown=e=>{if(e.button!==0)return;drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(!drag)return;view.scale=scale();view.cx-=(e.clientX-drag[0])/view.scale;view.cy-=(e.clientY-drag[1])/view.scale;drag=[e.clientX,e.clientY];schedule()};canvas.onpointerup=canvas.onpointercancel=()=>{drag=null};canvas.addEventListener('wheel',e=>{e.preventDefault();const action=wheelAction(e,navigation.value);if(action.zoom){const rect=canvas.getBoundingClientRect();zoom(Math.exp(-action.delta*.012),[e.clientX-rect.left,e.clientY-rect.top],canvas)}else{view.scale=scale();view.cx+=action.dx/view.scale;view.cy+=action.dy/view.scale;schedule()}},{passive:false});const observer=new ResizeObserver(schedule);observer.observe(canvas);observers.push(observer)});
   function renderCharts(){
    const curves=versions.map(v=>Array.from({length:101},(_,t)=>area(v.hist,t)));
@@ -81,5 +89,5 @@
   function exportMask(i,kind){const v=versions[i],name=(data.study.name+'_'+v.label+'_'+data.channel+'_P'+cuts[i]).replace(/[^\w.-]/g,'_');if(kind==='tif'){const bytes=threshold(v.gray,cuts[i]);download(name+'.tif',new Blob([tiff(bytes,w,h,{...metadata(),selected_version:v.id,cutoff_percent:cuts[i],selected_pixels:bytes.reduce((a,b)=>a+(b?1:0),0)})],{type:'image/tiff'}));return}const c=document.createElement('canvas');paint(i,c,kind==='overlay'?'overlay':'mask');c.toBlob(blob=>download(name+'_'+kind+'.png',blob),'image/png')}
   compute();return{snapshot:()=>({...data,selection:{cutoffs:cuts,view,opacity,navigation:navigation.value}}),destroy:()=>{destroyed=true;window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
  }
- window.SegmentationViewer={mount,download,area,threshold,tiff,wheelAction,zoomAt,getNavigation,setNavigation,zoomControl,syncZoom};
+ window.SegmentationViewer={mount,download,area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
 })();

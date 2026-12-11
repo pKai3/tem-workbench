@@ -151,13 +151,13 @@ class Store:
     def study(self, study_id): return read_json(self.folder(study_id) / 'study.json')
 
     def organize(self, study_id, value):
-        """Group acquisition fields without sharing their training or model state."""
+        """Label image groups while retaining independent pixels, strokes and results."""
         with self.lock:
             study = self.study(study_id)
-            for key in ('sample', 'field_label'):
+            for key in ('study_group', 'sample', 'condition', 'field_label'):
                 if key in value:
                     if not isinstance(value[key], str) or len(value[key]) > 150:
-                        raise ValueError('Sample and field labels must be text of at most 150 characters.')
+                        raise ValueError('Study, sample, condition and image labels must be text of at most 150 characters.')
                     study[key] = value[key].strip()
             atomic_json(self.folder(study_id) / 'study.json', study)
             return study
@@ -263,6 +263,7 @@ class Store:
             mapped = dict(state)
             for key, filename in [('image', 'training_image.tif'), ('rois', 'training_rois.zip'),
                                   ('classifier', 'classifier.model'), ('training_data', 'training_data.arff'),
+                                  ('training_inputs', 'training_inputs.zip'),
                                   ('label_image', 'training_labels.tif'), ('annotations', 'annotations.json')]:
                 if state.get(key):
                     shutil.copy2(safe_file(source, state[key]), stage / filename); mapped[key] = filename
@@ -279,6 +280,9 @@ class Store:
             mapped['settings'] = settings({**state, **state.get('settings', {}), **derived})
             mapped['calibration'] = cal
             mapped['source'] = study['source']
+            if mapped.get('model_ref'): mapped['imported_model_ref'] = mapped.pop('model_ref')
+            if mapped.get('classifier_family'):
+                mapped['classifier_family'] = {**mapped['classifier_family'], 'id': uuid.uuid4().hex}
             mapped['model_training_status'] = state.get('model_training_status', 'imported checkpoint')
             self.publish(sid, vid, stage, mapped, 'Imported baseline')
         except Exception:
@@ -327,6 +331,26 @@ class Store:
                            'training_signature': state.get('training_signature'), 'parent': state.get('parent')})
         return {'study': study, 'channel': channel, 'versions': result,
                 'raw': base64.b64encode((self.folder(sid) / 'source.png').read_bytes()).decode()}
+
+    def result(self, sid, vid):
+        """Winner labels use float probabilities; preview scores retain exact integer cutoffs."""
+        folder, state = self.version(sid, vid)
+        if not state.get('probabilities'): raise ValueError('Run prediction for this checkpoint first.')
+        channels, best, labels = [], None, None
+        with Image.open(safe_file(folder, state['probabilities'])) as im:
+            for index, name in enumerate(state['classes']):
+                im.seek(index); probability = np.array(im, dtype=np.float32)
+                if best is None:
+                    best = probability.copy(); labels = np.zeros(probability.shape, dtype=np.uint8)
+                else:
+                    selected = probability > best
+                    labels[selected] = index; best[selected] = probability[selected]
+                scores = np.floor(probability.astype(np.float64) * 100).astype(np.uint8)
+                channels.append({'name': name, 'hist': np.bincount(scores.ravel(), minlength=101).tolist(),
+                                 'score': base64.b64encode(png_bytes(scores)).decode()})
+        return {'id': vid, 'label': state['label'], 'classes': state['classes'], 'channels': channels,
+                'labels': base64.b64encode(png_bytes(labels)).decode(),
+                'class_counts': np.bincount(labels.ravel(), minlength=len(channels)).tolist()}
 
     def mask_export(self, sid, vid, channel, cutoff, kind, opacity=.55):
         cutoff = float(cutoff)

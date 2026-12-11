@@ -201,7 +201,7 @@ function drawSourceFolders(source,row,index){
  function renderTable(reset=true){
   if(reset){generation++;children.clear();pending.clear()}
   table.replaceChildren();const multi=source.folders.length>1,head=document.createElement('thead'),tr=document.createElement('tr');
-  for(const title of [...(multi?['Source folder']:[]),'Folder name','TEM','AZtec','Figures']){const th=document.createElement('th');th.scope='col';th.textContent=title;if(title.includes('folder')||title==='Folder name')th.className='folder-name-heading';tr.append(th)}head.append(tr);table.append(head);
+  for(const title of [...(multi?['Source folder']:[]),'Folder name','TEM','AZtec','Figures & Segmentation']){const th=document.createElement('th');th.scope='col';th.textContent=title;if(title.includes('folder')||title==='Folder name')th.className='folder-name-heading';tr.append(th)}head.append(tr);table.append(head);
   for(const folder of source.folders){
    const body=document.createElement('tbody'),rows=[];
    function visit(path,name,depth){rows.push({path,name,depth});if(path==='.'||expanded.has(key(folder,path)))for(const child of children.get(key(folder,path))||[])visit(child.path,child.name,depth+1)}
@@ -215,7 +215,7 @@ function drawSourceFolders(source,row,index){
     if(item.path==='.'){const text=document.createElement('span');text.textContent=item.name;name.append(text)}name.title=absolute(folder,item.path);if(warnings.has(item.path)){const warning=document.createElement('button');warning.type='button';warning.className='source-output-marker';warning.textContent='⚠';warning.title='Export folder here or inside this folder. Including it can show exported images as sources.';warning.setAttribute('aria-label','Export folder warning for '+item.name);warning.onclick=warnOutput;name.append(warning)}tr.append(name);
     for(const mode of MODES){const td=document.createElement('td'),input=document.createElement('input');input.type='checkbox';const enabled=sourceFolderEnabled(folder,item.path,mode,outputs());
      input.checked=enabled;input.indeterminate=Object.entries(folder.folder_modes||{}).some(([path,values])=>path!==item.path&&within(path,item.path)&&mode in values&&values[mode]!==enabled)||outputPaths(folder,outputs()).some(output=>output!==item.path&&within(output,item.path)&&sourceFolderEnabled(folder,output,mode,outputs())!==enabled);
-     input.setAttribute('aria-label',`${item.name} · ${mode==='aztec'?'AZtec':mode==='tem'?'TEM':'Figures'} · ${folder.path}`);input.title='Include folder and subfolders';
+     input.setAttribute('aria-label',`${item.name} · ${mode==='aztec'?'AZtec':mode==='tem'?'TEM':'Figures & Segmentation'} · ${folder.path}`);input.title='Include folder and subfolders';
      input.onchange=()=>{const enabled=input.checked;setSourceFolderEnabled(folder,item.path,mode,enabled,outputs());renderTable(false);if(enabled&&outputPaths(folder,outputs()).some(output=>within(item.path,output)))warnOutput();queueSourceSave()};td.append(input);tr.append(td)}body.append(tr);
    }table.append(body);load(folder,'.');
   }

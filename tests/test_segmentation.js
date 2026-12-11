@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
-const {segmentDistance,hitStroke,worldPoint,strokeSegment}=require('../web/segmentation.js');
-const {area,threshold,tiff,wheelAction,zoomAt}=require('../web/segmentation-viewer.js');
+const {segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,applyTrainingPreset,jobPresentation,phaseOverlay}=require('../web/segmentation.js');
+const {area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView}=require('../web/segmentation-viewer.js');
 assert.equal(segmentDistance([5,3],[0,0],[10,0]),3);
 assert.equal(segmentDistance([12,0],[0,0],[10,0]),2);
 assert(hitStroke([5,2],{points:[[0,0],[10,0]],stroke_width:4},0));
@@ -10,6 +10,61 @@ assert.deepEqual(worldPoint(120,75,{cx:1000,cy:700,scale:2},200,150),[1010,700])
 const dense=strokeSegment([0,0],[30,40]);assert.equal(dense.length,50);assert.deepEqual(dense.at(-1),[30,40]);
 assert(dense.every((p,i)=>Math.hypot(p[0]-(i?dense[i-1][0]:0),p[1]-(i?dense[i-1][1]:0))<=1.000001));
 assert.deepEqual(strokeSegment([2,2],[2,2]),[]);
+// Display width is in screen pixels; it must never change the saved training width.
+const trainingStroke=Object.freeze({stroke_width:2});
+for(const scale of [.1,.25,1,4]){
+ assert.equal(displayStrokeWidth(trainingStroke.stroke_width,scale,2)*scale,Math.max(2,2*scale));
+ assert.equal(displayStrokeWidth(trainingStroke.stroke_width,scale,0),2);
+ assert.equal(trainingStroke.stroke_width,2);
+}
+assert(!validStroke([[5,5]],.25),'A click is not a line');
+assert(!validStroke([[5,5],[5.01,5]],1),'Do not convert a click to a fabricated line');
+assert(!validStroke([[5,5],[6,5],[5,6],[5,5]],1),'Small cumulative jitter is not an intentional stroke');
+assert(!validStroke([[5,5],[15,5]],.25),'Require three screen pixels of travel');
+assert(validStroke([[5,5],[17,5]],.25));
+assert(!validStroke([[5,5],[5.5,5]],32),'Require at least one source pixel at high zoom');
+assert(validStroke([[5,5],[6,5]],32));
+assert(validStroke([[5,5],[15,5],[5,5]],1),'A deliberately drawn loop is valid');
+const originalStrokes=[{id:'one',class_index:0,stroke_width:2,points:[[1,2],[3,4]],encoded_roi:'unchanged ROI'}, {id:'two',class_index:1,points:[[4,5],[6,7]]}];
+const reassigned=reclassStrokes(originalStrokes,new Set(['one']),2);
+assert.equal(originalStrokes[0].class_index,0,'Reclassification leaves the undo snapshot unchanged');
+assert.deepEqual(reassigned[0],{...originalStrokes[0],class_index:2});assert.equal(reassigned[1],originalStrokes[1]);
+assert.equal(reassigned[0].points,originalStrokes[0].points);assert.equal(reassigned[0].encoded_roi,originalStrokes[0].encoded_roi);
+// Selection toggles are immutable; batch edits preserve order, geometry and undo snapshots.
+const firstSelection=selectStrokes(new Set(),'one',false);
+const bothSelection=selectStrokes(firstSelection,'two',true);
+assert.deepEqual([...firstSelection],['one']);assert.deepEqual([...bothSelection],['one','two']);
+assert.deepEqual([...selectStrokes(bothSelection,'one',true)],['two']);
+assert.deepEqual([...selectStrokes(bothSelection,null,true)],['one','two']);
+assert.deepEqual([...selectStrokes(bothSelection,null,false)],[]);
+assert.deepEqual([...selectStrokes(bothSelection,'two',false)],['two']);
+const batchClass=reclassStrokes(originalStrokes,bothSelection,2);
+assert.deepEqual(batchClass.map(stroke=>stroke.class_index),[2,2]);
+assert.equal(batchClass[0].encoded_roi,originalStrokes[0].encoded_roi);assert.equal(batchClass[1].points,originalStrokes[1].points);
+assert.deepEqual(deleteStrokes(originalStrokes,bothSelection),[]);assert.equal(originalStrokes.length,2);
+assert.deepEqual(deleteStrokes(originalStrokes,firstSelection),[originalStrokes[1]]);
+const classStrokes=[...originalStrokes,{id:'three',class_index:2,points:[[8,9],[10,11]],encoded_roi:'roi3'}];
+const merged=removeClass(['One','Two','Three'],classStrokes,0,2);
+assert.deepEqual(merged.classes,['Two','Three']);assert.deepEqual(merged.strokes.map(stroke=>stroke.class_index),[1,0,1]);
+assert.equal(merged.strokes[0].points,classStrokes[0].points);assert.equal(merged.strokes[2].encoded_roi,'roi3');
+const deletedClass=removeClass(['One','Two','Three'],classStrokes,1);
+assert.deepEqual(deletedClass.classes,['One','Three']);assert.deepEqual(deletedClass.strokes.map(stroke=>[stroke.id,stroke.class_index]),[['one',0],['three',1]]);
+assert.deepEqual(classStrokes.map(stroke=>stroke.class_index),[0,1,2],'Class removal preserves the undo snapshot');
+assert.deepEqual(removeClass(['One','Two','Three'],classStrokes,2,0).strokes.map(stroke=>stroke.class_index),[0,1,0]);
+assert.throws(()=>removeClass(['One','Two'],originalStrokes,0),/at least two/);
+assert.throws(()=>removeClass(['One','Two','Three'],classStrokes,1,1),/another class/);
+assert.throws(()=>removeClass(['One','Two','Three'],classStrokes,5),/Choose a class/);
+const settings={trees:200,seed:123,class_balance:false,minimum_sigma:1,maximum_sigma:8,enabled_features:['Hessian']};
+assert.deepEqual(applyTrainingPreset(settings,'trees'),{...settings,trees:500});
+const defaults=applyTrainingPreset(settings,'standard');assert.equal(defaults.seed,123);assert.equal(defaults.class_balance,false);assert.equal(defaults.enabled_features.length,5);assert.deepEqual(settings.enabled_features,['Hessian']);
+assert.equal(applyTrainingPreset(settings,'fine').minimum_sigma,.5);assert.equal(applyTrainingPreset(settings,'broad').maximum_sigma,16);
+assert.equal(jobPresentation({state:'running',stage:'Queued'}).stage,'Starting Fiji');
+assert.equal(jobPresentation({state:'running',stage:'Training'}).value,null,'Unknown progress must stay indeterminate');
+assert.equal(jobPresentation({state:'complete',stage:'Complete'}).value,1);
+assert.equal(jobPresentation({state:'editing',stage:'Editing in Fiji'}).busy,false);
+const palette=[[10,20,30],[40,50,60]],labels=Uint8Array.from([0,1,0]);
+assert.deepEqual([...phaseOverlay(labels,null,-1,70,palette)],[10,20,30,255,40,50,60,255,10,20,30,255]);
+assert.deepEqual([...phaseOverlay(labels,Uint8Array.from([69,70,100]),1,70,palette)],[0,0,0,0,40,50,60,255,40,50,60,255],'Phase threshold includes equality and is independent of winner labels');
 // The shared wheel policy reverses pan/zoom without changing pinch behavior.
 for(const mode of ['trackpad','mouse']){
  assert.equal(wheelAction({deltaY:20},mode).zoom,mode==='mouse');
@@ -26,6 +81,21 @@ for(const factor of [.001,.5,2,1000]){
  assert(before.every((v,i)=>Math.abs(v-after[i])<1e-8),'zoom keeps the source point under the pointer fixed, including at limits');
  assert(next.scale>=.02&&next.scale<=32);
 }
+const minimum=minimumZoom(1000,600,2560,1920);
+assert.equal(minimum,.28125,'Zoom-out stops at 90% of the fit scale');
+assert.equal(zoomAt({cx:1280,cy:960,scale:1},.001,[500,300],1000,600,minimum).scale,minimum);
+assert.deepEqual(constrainView({cx:-5000,cy:5000,scale:.01},1000,600,2560,1920),{cx:1280,cy:960,scale:minimum},'A fully visible image stays centered');
+assert.deepEqual(constrainView({cx:-5000,cy:5000,scale:1},1000,600,2560,1920),{cx:500,cy:1620,scale:1},'Pan stops at each image edge');
+assert.deepEqual(constrainView({cx:5000,cy:-5000,scale:1},1000,600,2560,1920),{cx:2060,cy:300,scale:1});
+assert.deepEqual(constrainView({cx:0,cy:0,scale:1},1000,600,500,1920),{cx:250,cy:300,scale:1},'Center only the axis on which the image fits');
+for(const [cw,ch,iw,ih] of [[1000,600,2560,1920],[500,300,2560,1914],[400,800,64,1024]])for(const scale of [.01,.5,1,8]){
+ const constrained=constrainView({cx:-1e6,cy:1e6,scale},cw,ch,iw,ih);
+ assert(constrained.scale>=minimumZoom(cw,ch,iw,ih));
+ for(const [center,viewport,size]of[[constrained.cx,cw,iw],[constrained.cy,ch,ih]]){
+  if(viewport/constrained.scale>=size)assert.equal(center,size/2);
+  else{assert(center-viewport/(2*constrained.scale)>=-1e-8);assert(center+viewport/(2*constrained.scale)<=size+1e-8)}
+ }
+}
 const hist=Array(101).fill(0);hist[0]=1;hist[70]=2;hist[100]=1;
 assert.equal(area(hist,0),100);assert.equal(area(hist,70),75);assert.equal(area(hist,71),25);
 assert.deepEqual([...threshold(Uint8Array.from([0,69,70,100]),70)],[0,0,255,255]);
@@ -37,3 +107,29 @@ assert.equal(view.getUint32(tags[282][2],true)/view.getUint32(tags[282][2]+4,tru
 assert.equal(view.getUint32(tags[283][2],true)/view.getUint32(tags[283][2]+4,true),64);
 assert.deepEqual([...new Uint8Array(buf).slice(tags[273][2])],[0,255,255,0]);
 console.log('Segmentation geometry, navigation, thresholds and portable TIFF checks passed.');
+// Classifier defaults are pinned and inherit from the nearest explicit group.
+const models=require('../web/segmentation-models.js');
+const image={id:'field',source:{project_id:'project'},study_group:'Study',sample:'Sample',condition:'6k'};
+assert.deepEqual(models.pathOf(image),['project','Study','Sample','6k']);
+const assignments={},a={image:'a',version:'v1'},b={image:'b',version:'v2'};
+assignments[JSON.stringify(['project','Study'])]=a;
+assert.deepEqual(models.effective(image,assignments),{level:'study',ref:a});
+assignments[JSON.stringify(['project','Study','Sample'])]=b;
+assert.deepEqual(models.effective(image,assignments),{level:'sample',ref:b});
+assignments[JSON.stringify(['project','Study','Sample','6k'])]=a;
+assert.deepEqual(models.effective(image,assignments),{level:'condition',ref:a});
+assignments[JSON.stringify(['project','Study','Sample','6k','field'])]=b;
+assert.deepEqual(models.effective(image,assignments),{level:'image',ref:b});
+assert.deepEqual(models.effective({...image,id:'replicate'},assignments),{level:'condition',ref:a});
+assert.equal(models.key(a),'a/v1');
+const folderImport=require('../web/segmentation-import.js');
+assert(folderImport.inFolder('/sample/6k/repeat','/sample'));
+assert(!folderImport.inFolder('/sample20','/sample'));
+assert(!folderImport.inFolder('/sample/6k','/sample',false));
+assert.equal(folderImport.folderCondition('/sample/6k/repeat','/sample'),'6k');
+assert.equal(folderImport.folderCondition('/sample','/sample','Default'),'Default');
+assert(folderImport.inFolder('C:\\samples\\6k','C:\\samples'));
+const thumbnails=require('../web/image-browser.js');
+assert.equal(thumbnails.fileType({name:'Image.TIF'}),'tiff');
+assert.equal(thumbnails.previewUrl({name:'native.dm4',path:'/native.dm4'}),null);
+assert.equal(thumbnails.previewUrl({name:'native.dm4',path:'/native.dm4',thumbnail_path:'/native.png'}),'/api/figures/thumbnail?path=%2Fnative.png');

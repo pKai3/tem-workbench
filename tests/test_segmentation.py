@@ -1,4 +1,5 @@
 import copy
+import base64
 import io
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import numpy as np
@@ -14,6 +16,7 @@ from PIL import Image
 
 from tem_workbench.segmentation.store import Store, settings, atomic_json, annotations, validate_calibration
 from tem_workbench.segmentation.service import Segmentation
+from tem_workbench.segmentation.classifiers import Classifiers, group_path
 
 
 class SegmentationTests(unittest.TestCase):
@@ -59,6 +62,26 @@ class SegmentationTests(unittest.TestCase):
         for cutoff in range(101): self.assertTrue(np.array_equal(scores >= cutoff, p >= cutoff / 100))
         data = self.store.comparison(self.sid, [vid], 'Beta')
         self.assertEqual(sum(data['versions'][0]['hist']), 256)
+
+    def test_inline_results_preserve_class_order_float_winners_and_cutoffs(self):
+        vid, stage = self.store.stage(self.sid)
+        probabilities = [np.full((16,16), p, np.float32) for p in (.334, .335, .331)]
+        Image.fromarray(probabilities[0]).save(stage/'probabilities.tif', save_all=True,
+            append_images=[Image.fromarray(p) for p in probabilities[1:]])
+        state = dict(classes=['Beta','Bright Alpha','Dark Alpha'], settings=settings({}), probabilities='probabilities.tif')
+        self.store.publish(self.sid, vid, stage, state, 'Close probabilities')
+        data = self.store.result(self.sid, vid)
+        decode = lambda text: np.array(Image.open(io.BytesIO(base64.b64decode(text))))
+        self.assertTrue(np.all(decode(data['labels']) == 1), 'Use float argmax, not ties introduced by score encoding')
+        self.assertEqual(data['class_counts'], [0,256,0])
+        self.assertEqual([c['name'] for c in data['channels']], state['classes'])
+        for channel, probability in zip(data['channels'], probabilities):
+            scores = decode(channel['score'])
+            self.assertEqual(sum(channel['hist']), 256)
+            for cutoff in range(101):
+                self.assertTrue(np.array_equal(scores >= cutoff, probability.astype(float) >= cutoff/100))
+        with self.assertRaisesRegex(ValueError, 'prediction'):
+            self.store.result(self.sid, self.checkpoint(False))
 
     def test_mask_tiff_preserves_full_dimensions_calibration_and_provenance(self):
         vid = self.checkpoint()
@@ -174,6 +197,161 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(self.store.draft(other['id'])['strokes'],[])
         with self.assertRaisesRegex(ValueError,'Unknown checkpoint'):
             self.store.probability(other['id'],first,'Beta')
+
+    def model_fixture(self, sid=None):
+        sid = sid or self.sid
+        vid, stage = self.store.stage(sid)
+        (stage / 'classifier.model').write_bytes(b'fixed model')
+        self.store.publish(sid, vid, stage, dict(classes=['Beta','Alpha'], settings=settings({}),
+            classifier='classifier.model', model_training_status='unknown imported training'), 'Model fixture')
+        return {'image':sid, 'version':vid}
+
+    def test_classifier_assignment_inherits_and_image_override_is_explicit(self):
+        self.store.organize(self.sid, dict(study_group='Study',sample='A',condition='6k'))
+        other=self.store.create(self.root,'Replicate',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        self.store.organize(other['id'],dict(study_group='Study',sample='A',condition='6k'))
+        a,b=self.model_fixture(),self.model_fixture(); models=Classifiers(self.store)
+        for level,ref in [('study',a),('sample',b),('condition',a),('image',b)]:
+            models.assign(self.sid,level,ref)
+            result=models.effective(self.store.study(self.sid));self.assertEqual(result,{'level':level,'ref':ref})
+        self.assertEqual(models.effective(self.store.study(other['id'])),{'level':'condition','ref':a})
+        models.assign(self.sid,'image',None)
+        self.assertEqual(models.effective(self.store.study(self.sid))['level'],'condition')
+        restarted=Classifiers(Store(self.root/'.tem-paths.json'))
+        self.assertEqual(restarted.effective(self.store.study(self.sid))['ref'],a)
+        self.store.organize(other['id'],dict(study_group='Elsewhere'))
+        with self.assertRaisesRegex(ValueError,'this study'):models.assign(other['id'],'study',a)
+        self.assertEqual(group_path(self.store.study(self.sid)),['','Study','A','6k'])
+
+    def test_changing_assignment_preserves_result_provenance_and_marks_stale(self):
+        models=Classifiers(self.store);a,b=self.model_fixture(),self.model_fixture()
+        vid,stage=self.store.stage(self.sid)
+        state=dict(classes=['Beta','Alpha'],settings=settings({}),probabilities='not-read.tif',model_ref=a)
+        self.store.publish(self.sid,vid,stage,state,'Prediction A')
+        original=(self.store.folder(self.sid)/'versions'/vid/'session.json').read_bytes()
+        models.assign(self.sid,'study',a)
+        self.assertFalse(models.image_status(self.store.study(self.sid))['prediction_needed'])
+        models.assign(self.sid,'study',b)
+        status=models.image_status(self.store.study(self.sid));self.assertTrue(status['prediction_needed'])
+        self.assertEqual(status['latest_prediction']['model_ref'],a)
+        self.assertEqual(original,(self.store.folder(self.sid)/'versions'/vid/'session.json').read_bytes())
+        catalog=models.catalog();self.assertEqual(len(catalog),1)
+        self.assertEqual(catalog[0]['versions'][0]['training_images'],[],'Do not invent training evidence for imported models')
+
+    def test_pooled_training_freezes_each_image_once_and_combines_class_coverage(self):
+        other=self.store.create(self.root,'Second size',np.zeros((20,24),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        for i,sid in enumerate([self.sid,other['id']]):
+            draft=self.store.draft(sid);draft['strokes']=[dict(id='stroke',class_index=i,points=[[1,1],[3,3]],stroke_width=1)]
+            self.store.save_draft(sid,draft)
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            job=service.submit(self.sid,'train',{'training_images':[self.sid,other['id']],'classifier_name':'Shared'})
+            with self.assertRaisesRegex(ValueError,'distinct'):service.submit(self.sid,'train',{'training_images':[self.sid,self.sid]})
+        request=json.loads((service.root/job['id']/'request.json').read_text())
+        self.assertEqual(len(request['training_inputs']),2)
+        frozen=Path(request['training_inputs'][1]['annotations']).read_bytes()
+        draft=service.store.draft(other['id']);draft['strokes']=[];service.store.save_draft(other['id'],draft)
+        self.assertEqual(frozen,Path(request['training_inputs'][1]['annotations']).read_bytes())
+        self.assertEqual(job['training_images'][1]['width'],24)
+        self.assertEqual(job['training_images'][0]['stroke_counts'],[1,0])
+        self.assertEqual(job['training_images'][1]['stroke_counts'],[0,1])
+        with zipfile.ZipFile(service.root/job['id']/'output'/'training_inputs.zip') as archive:
+            self.assertEqual(set(archive.namelist()),{'000.tif','000.json','001.tif','001.json','manifest.json'})
+            self.assertEqual(json.loads(archive.read('001.json'))['strokes'][0]['class_index'],1)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            with self.assertRaisesRegex(ValueError,'no training strokes'):service.submit(self.sid,'train',{'training_images':[self.sid,other['id']]})
+
+    def test_cross_image_prediction_keeps_target_strokes_and_saved_model_settings(self):
+        ref=self.model_fixture()
+        other=self.store.create(self.root,'Target',np.zeros((20,24),np.uint8),self.study['calibration'],{},['One','Two'])
+        before=self.store.draft(other['id'])
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            job=service.submit(other['id'],'predict',{'model_ref':ref})
+        request=json.loads((service.root/job['id']/'request.json').read_text())
+        frozen=json.loads(Path(request['annotations']).read_text())
+        self.assertEqual(frozen['classes'],['Beta','Alpha']);self.assertEqual(frozen['strokes'],[])
+        self.assertEqual(service.store.draft(other['id']),before)
+        self.assertEqual(job['model_ref'],ref)
+        self.assertEqual(request['model_session'],str(self.store.folder(self.sid)/'versions'/ref['version']))
+
+    def test_pooled_class_order_and_group_must_match(self):
+        other=self.store.create(self.root,'Other',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Alpha','Beta'])
+        for sid in [self.sid,other['id']]:
+            draft=self.store.draft(sid);draft['strokes']=[dict(id='stroke',class_index=0,points=[[1,1],[3,3]])];self.store.save_draft(sid,draft)
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            with self.assertRaisesRegex(ValueError,'same class names'):service.submit(self.sid,'train',{'training_images':[self.sid,other['id']]})
+            service.store.organize(other['id'],dict(study_group='Different'))
+            with self.assertRaisesRegex(ValueError,'same study'):service.submit(self.sid,'train',{'training_images':[self.sid,other['id']]})
+
+    def test_figures_preparation_retains_metadata_and_reviewed_crop(self):
+        source = self.root / 'specimen.tif'
+        pixels = np.full((256,256),120,dtype=np.uint8); pixels[200:] = 0
+        Image.fromarray(pixels).save(source)
+        def uncalibrated(_): raise ValueError('Calibrate first')
+        engine = SimpleNamespace(files={'image':source}, file_rows={'image':{'source_id':'project'}},
+                                 allowed_path=lambda path:Path(path).resolve()==source.resolve(), dm_reader=None,
+                                 load=uncalibrated, output_for=lambda _:self.root)
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=engine,lock=threading.RLock()))
+        with patch('tem_workbench.figures.creator._footer_ocr',return_value=('15 kV',None,'')):
+            prepared = service.prepare({'file_id':'image'})
+        self.assertEqual(prepared['roi'],[0,0,256,200])
+        self.assertTrue(prepared['inspection']['footer_detected'])
+        body = dict(file_id='image',preparation_token=prepared['token'],
+                    calibration={'pixel_width':2,'pixel_height':2,'unit':'nm'},roi=[5,7,80,90])
+        study = service.create(body)
+        self.assertEqual([study['width'],study['height']],[80,90])
+        self.assertEqual(study['source']['roi'],[5,7,80,90])
+        self.assertEqual(study['source']['preparation']['metadata'],prepared['inspection']['metadata'])
+        self.assertEqual(study['source']['preparation']['sha256'],prepared['inspection']['sha256'])
+        self.assertEqual(service.store.draft(study['id'])['classes'],['Class 1','Class 2'])
+        self.assertEqual(study['calibration']['pixel_width'],2)
+        with Image.open(source) as image:self.assertEqual(image.size,(256,256))
+        with Image.open(service.store.folder(study['id'])/'source.tif') as image:
+            np.testing.assert_array_equal(np.asarray(image),pixels[7:97,5:85])
+        with self.assertRaisesRegex(ValueError,'configured project'):service.prepare({'file_id':'other'})
+        with self.assertRaisesRegex(ValueError,'Review this source'):service.create({**body,'file_id':'other'})
+        source.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'source changed'):service.create(body)
+
+    def test_folder_plan_respects_scope_and_groups_immediate_subfolders(self):
+        from tem_workbench.figures.creator import list_images
+        root=(self.root/'sources').resolve();root.mkdir()
+        for relative in ['Sample/one.tif','Sample/6k/two.tif','Sample/6k/repeat/three.tif','Sample20/outside.tif']:
+            path=root/relative;path.parent.mkdir(parents=True,exist_ok=True);Image.fromarray(np.zeros((20,20),np.uint8)).save(path)
+        sources=[{'id':'project','name':'Project','path':str(root)}]
+        engine=SimpleNamespace(files={},sources=sources,allowed_path=lambda p:Path(p).resolve().is_relative_to(root))
+        app=SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=engine,
+            figure_listing=lambda body:{**list_images(root),'images':[{**r,'source_id':'project'} for r in list_images(root)['images']]})
+        service=Segmentation(app)
+        plan=service.folder_plan({'folder':str(root/'Sample')})
+        self.assertEqual(plan['sample'],'Sample');self.assertEqual(len(plan['images']),3)
+        self.assertEqual({r['name']:r['condition'] for r in plan['images']},{'one.tif':'','two.tif':'6k','three.tif':'6k'})
+        self.assertEqual(len(service.folder_plan({'folder':str(root/'Sample'),'subfolders':False})['images']),1)
+        fixed=service.folder_plan({'folder':str(root/'Sample'),'conditions_from_folders':False,'condition':'As received'})
+        self.assertTrue(all(r['condition']=='As received' for r in fixed['images']))
+        outside=next(r['id'] for r in service.images({})['images'] if r['name']=='outside.tif')
+        with self.assertRaisesRegex(ValueError,'outside this folder'):service.folder_plan({'folder':str(root/'Sample'),'file_ids':[outside]})
+        with self.assertRaisesRegex(ValueError,'from this project'):service.folder_plan({'folder':str(self.root)})
+        self.assertEqual(len(service.store.list()),1,'Previewing must not create segmentation images')
+
+    def test_folder_import_retry_keeps_existing_strokes_and_detects_changed_source(self):
+        source=self.root/'batch.tif';Image.fromarray(np.full((32,32),100,np.uint8)).save(source)
+        def load(_):raise ValueError('Uncalibrated')
+        engine=SimpleNamespace(files={'image':source},file_rows={},allowed_path=lambda p:Path(p).resolve()==source.resolve(),
+                               dm_reader=None,load=load,output_for=lambda _:self.root)
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=engine,lock=threading.RLock()))
+        prepared=service.prepare({'file_id':'image','preview':False});self.assertIsNone(prepared['preview'])
+        body=dict(file_id='image',preparation_token=prepared['token'],study_group='Folder study',sample='Sample',condition='6k',
+                  calibration={'pixel_width':1,'pixel_height':1,'unit':'pixel'},roi=prepared['roi'])
+        first=service.import_folder_image(body);self.assertFalse(first['existing'])
+        sid=first['image']['id'];draft=service.store.draft(sid)
+        draft['strokes']=[dict(id='kept',class_index=0,points=[[1,1],[3,3]])];service.store.save_draft(sid,draft)
+        again=service.import_folder_image(body);self.assertTrue(again['existing']);self.assertEqual(again['image']['id'],sid)
+        self.assertEqual(service.store.draft(sid)['strokes'][0]['id'],'kept')
+        source.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'source changed'):service.import_folder_image(body)
 
     def test_missing_fiji_reports_setup_and_official_download(self):
         self.store.index['runtime']={'executable':str(self.root/'missing-fiji')};self.store.save_index()
