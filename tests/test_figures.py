@@ -60,7 +60,8 @@ class FiguresTests(unittest.TestCase):
         for position in ('left', 'right'):
             full_panel = np.asarray(creator._panel({**found, 'scale_position': position},
                                                    1000, 4 / 3, strict=True))
-            self.assertEqual(np.count_nonzero(np.all(full_panel[700:705] > 245, axis=2)), 0)
+            # The thicker bar starts at row 703; its gap below the label stays clear.
+            self.assertEqual(np.count_nonzero(np.all(full_panel[698:703] > 245, axis=2)), 0)
         self.assertTrue(creator.original_preview(self.path).startswith('data:image/png;base64,'))
         panel = creator.panel_preview(recipe['slots'][0])
         with Image.open(BytesIO(base64.b64decode(panel.split(',', 1)[1]))) as image:
@@ -119,6 +120,71 @@ class FiguresTests(unittest.TestCase):
         panel = np.asarray(creator._panel(slot, 420, 4 / 3, strict=True))
         self.assertGreater(np.count_nonzero(np.all(panel[-100:, -190:] < 10, axis=2)), 1000)
         self.assertGreater(np.count_nonzero(np.all(panel[-100:, -190:] > 245, axis=2)), 100)
+
+    def test_scale_bar_fits_text_without_changing_its_calibration(self):
+        slot = {**creator.inspect_image(self.path), 'scale_nm': 500}
+        rectangle, text = ImageDraw.ImageDraw.rectangle, ImageDraw.ImageDraw.text
+        for width in (420, 1000):
+            for zoom in (1, 2.5):
+                for position in ('left', 'right'):
+                    for style in ('standard', 'plaque'):
+                        with self.subTest(width=width, zoom=zoom, position=position, style=style):
+                            bars, captions = [], []
+                            def record_rectangle(draw, xy, fill=None, *args, **kwargs):
+                                if fill == 'white':
+                                    bars.append(xy)
+                                return rectangle(draw, xy, fill, *args, **kwargs)
+                            def record_text(draw, xy, label, *args, **kwargs):
+                                captions.append((xy, label, kwargs['font'].getbbox(label)))
+                                return text(draw, xy, label, *args, **kwargs)
+                            with patch.object(ImageDraw.ImageDraw, 'rectangle', record_rectangle), \
+                                 patch.object(ImageDraw.ImageDraw, 'text', record_text):
+                                creator._panel({**slot, 'zoom': zoom, 'scale_position': position,
+                                                'scale_style': style}, width, 4 / 3, strict=True)
+                            self.assertEqual(len(bars), 1)
+                            self.assertEqual(len(captions), 1)
+                            bar, (xy, label, bounds) = bars[0], captions[0]
+                            self.assertLessEqual(bar[2] - bar[0] + 1, bounds[2] - bounds[0])
+                            self.assertAlmostEqual((bar[0] + bar[2]) / 2,
+                                                   xy[0] + (bounds[0] + bounds[2]) / 2, delta=1)
+                            value, unit = label.split()
+                            distance_nm = float(value) * (1000 if unit == 'µm' else 1)
+                            self.assertEqual(distance_nm, 1000 if zoom == 1 else 200,
+                                             'Keep the original distance instead of shortening it to fit text')
+                            # The fixture's 40 native pixels represent 500 nm.
+                            crop_width = min(400, 260 * 4 / 3) / zoom
+                            nm_per_pixel = 500 / 40 * crop_width / width
+                            self.assertAlmostEqual((bar[2] - bar[0]) * nm_per_pixel,
+                                                   distance_nm, delta=nm_per_pixel)
+
+    def test_shared_and_fixed_units_preserve_distances_in_all_renderers(self):
+        slot = {**creator.inspect_image(self.path), 'label_visible': False}
+        recipe = dict(columns=2, slots=[{**slot, 'scale_nm': 1000}, {**slot, 'scale_nm': 25}])
+        self.assertEqual(creator._figure_scale_unit(recipe), 'um')
+        self.assertEqual(creator._figure_scale_unit({**recipe, 'slots': recipe['slots'][1:]}), 'nm')
+        for mode, unit, labels in [('free', 'nm', ['2 µm', '0.05 µm']),
+                                   ('fixed', 'nm', ['2000 nm', '50 nm']),
+                                   ('fixed', 'um', ['2 µm', '0.05 µm']),
+                                   ('fixed', 'mm', ['0.002 mm', '0.00005 mm'])]:
+            options = {**recipe, 'scale_unit_mode': mode, 'scale_unit': unit}
+            expected_unit = 'um' if mode == 'free' else unit
+            for preview in (False, True):
+                with patch.object(creator, '_scale_label', wraps=creator._scale_label) as formatting:
+                    creator.render(options, preview=preview)
+                self.assertEqual([call.args for call in formatting.call_args_list],
+                                 [(2000, expected_unit), (50, expected_unit)])
+                self.assertEqual([creator._scale_label(*call.args) for call in formatting.call_args_list], labels)
+            # A panel preview must use the whole figure's unit, not its own optimum.
+            with patch.object(creator, '_scale_label', wraps=creator._scale_label) as formatting:
+                creator.panel_preview(recipe['slots'][1], recipe=options)
+            self.assertEqual(formatting.call_args.args, (50, expected_unit))
+        output = creator.export(options, [], self.root / 'units-export')
+        restored = json.loads(Path(output['recipe']).read_text())['recipe']
+        self.assertEqual(restored['scale_unit_mode'], 'fixed')
+        self.assertEqual(restored['scale_unit'], 'mm')
+        for invalid in ({'scale_unit_mode': 'mixed'}, {'scale_unit': 'inches'}, {'scale_unit': []}):
+            with self.assertRaisesRegex(ValueError, 'scale units'):
+                creator.render({**recipe, **invalid}, preview=True)
 
     def test_missing_sidecar_needs_confirmed_scale_and_changed_source_is_rejected(self):
         found = creator.inspect_image(self.path)

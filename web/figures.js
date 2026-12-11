@@ -9,7 +9,7 @@
  let indexStarting=false,indexJob=null;
  let scanVersion=0,browserRoot='',previewPoll=0,previewStarting=false,previewJob=null;
  const metadataFilters=[['fig-filter-mag','magnification'],['fig-filter-kv','voltage_kv'],['fig-filter-probe','probe'],['fig-filter-wd','working_distance'],['fig-filter-date','acquisition_date']];
- const blank=()=>({schema_version:2,name:'Untitled figure',rows:1,columns:2,aspect:4/3,background:'white',match_tone:false,sharpness:1,crop_metadata:true,scale_bar_overlay:true,scale_bar_position:'left',image_padding:36,export_scale_percent:100,metadata_overlay:[],slots:[{},{}]});
+ const blank=()=>({schema_version:2,name:'Untitled figure',rows:1,columns:2,aspect:4/3,background:'white',match_tone:false,sharpness:1,crop_metadata:true,scale_bar_overlay:true,scale_bar_position:'left',scale_unit_mode:'free',scale_unit:'um',image_padding:36,export_scale_percent:100,metadata_overlay:[],slots:[{},{}]});
  const isPlaceholder=slot=>slot?.kind==='placeholder'&&!slot.path;
  const hasPanel=slot=>Boolean(slot?.path)||isPlaceholder(slot);
  function normaliseRecipe(value){
@@ -26,6 +26,8 @@
   next.crop_metadata=next.crop_metadata!==false;
   next.scale_bar_overlay=next.scale_bar_overlay!==false;
   next.scale_bar_position=['left','right'].includes(next.scale_bar_position)?next.scale_bar_position:'left';
+  next.scale_unit_mode=next.scale_unit_mode==='fixed'?'fixed':'free';
+  next.scale_unit=['nm','um','mm'].includes(next.scale_unit)?next.scale_unit:'um';
   next.image_padding=Number.isInteger(Number(next.image_padding))&&Number(next.image_padding)>=0&&Number(next.image_padding)<=200?Number(next.image_padding):36;
   next.export_scale_percent=Number.isInteger(Number(next.export_scale_percent))&&Number(next.export_scale_percent)>=25&&Number(next.export_scale_percent)<=100?Number(next.export_scale_percent):100;
   next.sharpness=Number.isFinite(Number(next.sharpness))&&Number(next.sharpness)>=0&&Number(next.sharpness)<=3?Number(next.sharpness):1;
@@ -197,6 +199,11 @@
   $('fig-scale-position-control').hidden=!recipe.scale_bar_overlay;
   $('fig-scale-left').setAttribute('aria-pressed',String(recipe.scale_bar_position==='left'));
   $('fig-scale-right').setAttribute('aria-pressed',String(recipe.scale_bar_position==='right'));
+  $('fig-scale-units-control').hidden=!recipe.scale_bar_overlay;
+  $('fig-scale-units-free').setAttribute('aria-pressed',String(recipe.scale_unit_mode!=='fixed'));
+  $('fig-scale-units-fixed').setAttribute('aria-pressed',String(recipe.scale_unit_mode==='fixed'));
+  $('fig-scale-unit-label').hidden=recipe.scale_unit_mode!=='fixed';
+  $('fig-scale-unit').value=recipe.scale_unit||'um';
   $('fig-image-padding').value=String(recipe.image_padding);
   $('fig-export-scale').value=String(recipe.export_scale_percent);
   $('fig-export-scale-number').value=String(recipe.export_scale_percent);
@@ -1358,6 +1365,9 @@
    $('fig-scale-bar-overlay').onchange=()=>{recipe.scale_bar_overlay=$('fig-scale-bar-overlay').checked;changed(true)};
    $('fig-scale-left').onclick=()=>{recipe.scale_bar_position='left';changed(true)};
    $('fig-scale-right').onclick=()=>{recipe.scale_bar_position='right';changed(true)};
+   $('fig-scale-units-free').onclick=()=>{recipe.scale_unit_mode='free';changed(true)};
+   $('fig-scale-units-fixed').onclick=()=>{recipe.scale_unit_mode='fixed';changed(true)};
+   $('fig-scale-unit').onchange=()=>{recipe.scale_unit=$('fig-scale-unit').value;changed(true)};
    $('fig-image-padding').onchange=()=>{const value=Number($('fig-image-padding').value);
     if(!$('fig-image-padding').value||!Number.isInteger(value)||value<0||value>200){sync();return}
     recipe.image_padding=value;changed()};

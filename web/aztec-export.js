@@ -113,6 +113,15 @@ window.aztecExport=(()=>{
   if(tile.missing?.length)parts.push({label:'Missing: '+tile.missing.join(', '),colour:'#fff'});
   for(const part of parts){ctx.font='600 12px system-ui';const wanted=Math.min(width,ctx.measureText(part.label).width+14);if(left>x&&left+wanted>x+width){left=x;top+=26}left+=badge(ctx,part.label,left,top,wanted,part.colour,12)+5}
  }
+ function panelMessage(ctx,text,x,y,width,height,colour){
+  ctx.save();ctx.fillStyle=colour;ctx.font='14px system-ui';ctx.textAlign='left';ctx.textBaseline='top';
+  const words=String(text||'Unavailable').trim().split(/\s+/),lines=[];let line='';
+  for(const word of words){const next=line?line+' '+word:word;if(line&&ctx.measureText(next).width>width){lines.push(line);line=word}else line=next}
+  if(line)lines.push(line);
+  const lineHeight=18,maxLines=Math.max(1,Math.floor((height-24)/lineHeight));
+  if(lines.length>maxLines){lines.length=maxLines;let last=lines.at(-1);while(last&&ctx.measureText(last+'…').width>width)last=last.slice(0,-1);lines[maxLines-1]=(last||'')+'…'}
+  const top=y+(height-lines.length*lineHeight)/2;lines.forEach((part,index)=>ctx.fillText(part,x,top+index*lineHeight));ctx.restore();
+ }
  function valueLegend(ctx,bounds,limits,reserve){
   const text=limits.map(value=>Number(value.toPrecision(3))).join(' – ');
   ctx.save();ctx.font='12px system-ui';
@@ -179,7 +188,7 @@ window.aztecExport=(()=>{
      ctx.imageSmoothingEnabled=true;ctx.drawImage(image,anchor.x,anchor.y,size.width,size.height);
     }
     if(column.layered)layerLegend(ctx,tile,x+5,Math.max(y,top)+38,tileSize-10);ctx.restore();
-   }else{const labelColour=column.electron?colours[row.acquisition]:null;if(showLabel)badge(ctx,label,0,0,tileSize-10,labelColour?labelInk(labelColour):'#fff',18,labelColour,{bounds:{left:x,right:x+tileSize,top:y,bottom:y+tileHeight},position:labelPosition});ctx.fillStyle=theme.ink;ctx.font='14px system-ui';ctx.fillText(column.electron&&!overview?'No overview selected':'Unavailable',x+12,y+tileHeight/2)}
+   }else{const labelColour=column.electron?colours[row.acquisition]:null;if(showLabel)badge(ctx,label,0,0,tileSize-10,labelColour?labelInk(labelColour):'#fff',18,labelColour,{bounds:{left:x,right:x+tileSize,top:y,bottom:y+tileHeight},position:labelPosition});const error=row.error||(column.electron?(overview?.error||(overview?'Electron image unavailable':'No overview selected')):(tile?.[column.ratio?'ratio_error':'error']||(!tile?'Channel unavailable':'Unavailable')));panelMessage(ctx,error,x+12,y,tileSize-24,tileHeight,theme.ink)}
   }
   if(legend)colourScale(ctx,mapWidth-92,margin,mapHeight-2*margin,result,theme);
   return out;

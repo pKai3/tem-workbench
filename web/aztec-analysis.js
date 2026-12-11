@@ -829,8 +829,11 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
   selections[current.preferenceKey]={ids:[...current.ids],signals:[...current.signals],files:[...(current.files||[])]};
   const signals=selectedSignals();
   if(!current.ids.length||!signals.length){clearPlotObservers();setLineCrop(null);current.result=null;$('eds-analysis-views').replaceChildren(el('p',current.files?.length?'Select acquisitions and quantities to compare.':'Choose project files to start a comparison.','hint'));$('eds-preview-busy').hidden=true;return}
-  $('eds-preview-busy').hidden=false;
-  try{const result=await api('process',{id:state.file?.id,...acquisitionRequest(current),signals,channel_table:current.table,comparison:current.comparison,...current.options,map_distributions:current.kind==='map'});if(v!==version)return;if(current.table==='KamMapImages'&&!window.aztecKamSources.accepted(current.options,current.ids,result))throw new Error('Restart TEM Workbench, then reload to use H5OINA KAM sources.');if(current.table==='KamMapImages'&&['aztec','viridis','inferno','gray'].includes(current.options.kam_palette)&&result.kam_palette!==current.options.kam_palette)throw new Error('Restart TEM Workbench, then reload to use the new KAM colour schemes.');if(current.kind==='map'&&current.table!=='KamMapImages'&&current.options.eds_layout!=='separate'&&result.eds_layout!==current.options.eds_layout)throw new Error('Restart TEM Workbench, then reload this page to use layered EDS maps.');if(current.kind==='map'&&current.options.normalisation!=='none'&&current.options.map_palette==='black'&&result.map_palette!=='black')throw new Error('Restart TEM Workbench, then reload this page to use Black–colour maps.');if(current.comparison&&(result.scale_scope!==current.options.scale_scope||current.kind==='map'&&current.options.normalisation!=='none'&&current.options.scale_scope==='element'&&result.colour_scale_scope!=='element'))throw new Error('This running server has not loaded the current shared-scale rules. Restart TEM Workbench, then reload this page.');current.result=result;current.resultVersion=v;render(result)}catch(error){if(v===version){$('eds-preview-error').textContent=error.message;$('eds-preview-error').hidden=false}}finally{if(v===version)$('eds-preview-busy').hidden=true}
+  const views=$('eds-analysis-views'),retainedMap=current.kind==='map'&&!!views.querySelector('img,svg');
+  $('eds-preview-busy').hidden=retainedMap;views.classList.add('eds-preview-updating');
+  const exportWrap=views.querySelector('.eds-export-preview');
+  if(retainedMap&&exportWrap?.querySelector('img')&&current.result){exportWrap.querySelector('.eds-export-preview-loaders')?.remove();exportWrap.append(exportPreviewLoaders(current.result,current.options,current.comparison));exportWrap.classList.add('eds-export-preview-updating');exportWrap.setAttribute('aria-busy','true')}
+  try{const result=await api('process',{id:state.file?.id,...acquisitionRequest(current),signals,channel_table:current.table,comparison:current.comparison,...current.options,map_distributions:current.kind==='map'});if(v!==version)return;if(current.table==='KamMapImages'&&!window.aztecKamSources.accepted(current.options,current.ids,result))throw new Error('Restart TEM Workbench, then reload to use H5OINA KAM sources.');if(current.table==='KamMapImages'&&['aztec','viridis','inferno','gray'].includes(current.options.kam_palette)&&result.kam_palette!==current.options.kam_palette)throw new Error('Restart TEM Workbench, then reload this page to use the new KAM colour schemes.');if(current.kind==='map'&&current.table!=='KamMapImages'&&current.options.eds_layout!=='separate'&&result.eds_layout!==current.options.eds_layout)throw new Error('Restart TEM Workbench, then reload this page to use layered EDS maps.');if(current.kind==='map'&&current.options.normalisation!=='none'&&current.options.map_palette==='black'&&result.map_palette!=='black')throw new Error('Restart TEM Workbench, then reload this page to use Black–colour maps.');if(current.comparison&&(result.scale_scope!==current.options.scale_scope||current.kind==='map'&&current.options.normalisation!=='none'&&current.options.scale_scope==='element'&&result.colour_scale_scope!=='element'))throw new Error('This running server has not loaded the current shared-scale rules. Restart TEM Workbench, then reload this page.');current.result=result;current.resultVersion=v;render(result)}catch(error){if(v===version){$('eds-preview-error').textContent=error.message;$('eds-preview-error').hidden=false}}finally{if(v===version){$('eds-preview-busy').hidden=true;$('eds-analysis-views').classList.remove('eds-preview-updating')}}
  }
  function keepScroll(change){
   const left=window.scrollX,top=window.scrollY;change();window.scrollTo({left,top,behavior:'instant'});
@@ -873,6 +876,11 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
   $('eds-preview-note').textContent=current.kind==='line'?result.rows.map(row=>row.profile_note).filter(Boolean).join(' '):result.note;
  }
  function selectedSignals(){const signals=current.signals.filter(s=>current.options.mode!=='ratio'||s!==current.options.denominator);if(current.kind==='map'&&current.options.mode==='ratio'&&current.options.show_denominator)signals.unshift(current.options.denominator);return signals}
+ async function refreshDistributions(result){
+  const context=current,reply=await api('process',{id:state.file?.id,...acquisitionRequest(context),signals:selectedSignals(),channel_table:context.table,comparison:context.comparison,...context.options,map_distributions:true});
+  if(current!==context||context.result!==result)return false;
+  result.distributions=reply.distributions;return true;
+ }
  function mapDetails(root,result){
   const display=el('div',undefined,'eds-map-details'),details=el('div',undefined,'eds-map-details-table'),panel=el('aside',undefined,'eds-distributions');panel.setAttribute('aria-label','Pixel intensity distributions');display.append(panel,details);root.append(display);
   const heading=el('div',undefined,'eds-statistics-heading');heading.append(el('h3','Pixel distributions'));panel.append(heading);
@@ -894,27 +902,45 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
    }
    const auto=el('button','Auto');auto.type='button';auto.setAttribute('aria-label','Auto X axis');auto.onclick=()=>{for(const [key,input]of Object.entries(fields)){current.options[key]=null;input.value='';input.setCustomValidity('')}persist();draw()};axis.append(auto);
   }
-  const controls=el('div',undefined,'eds-distribution-markers');panel.append(controls);
+  const controls=el('div',undefined,'eds-distribution-markers'),distributionStatus=el('span',undefined,'hint eds-distribution-status');distributionStatus.setAttribute('role','status');panel.append(controls);
   for(const [key,caption]of [['median','Median'],['mean','Mean'],['percentiles','Percentiles']]){const label=el('label',undefined,'check'),input=el('input');input.type='checkbox';input.checked=current.options.distribution_markers?.[key]!==false;input.setAttribute('aria-label','Show '+caption.toLowerCase()+' markers');input.onchange=()=>{current.options.distribution_markers={...current.options.distribution_markers,[key]:input.checked};persist();draw()};label.append(input,el('span',caption));controls.append(label)}
   const tailLabel=el('label','Lower percentile'),tail=el('input'),pair=el('span',undefined,'hint');tail.type='number';tail.min='0';tail.max='50';tail.step='any';tail.value=current.options.distribution_percentile??10;tail.setAttribute('aria-label','Lower percentile');tailLabel.append(tail,pair);controls.append(tailLabel);
-  tail.onchange=()=>{const value=Number(tail.value),valid=tail.value.trim()!==''&&Number.isFinite(value)&&value>=0&&value<50;tail.setCustomValidity(valid?'':'Use a percentile from 0 up to 50 (exclusive).');if(!valid){tail.reportValidity();return}current.options.distribution_percentile=value;update()};
-  const body=el('div',undefined,'eds-distribution-plot');panel.append(body);if(current.distributionExportButton)panel.append(current.distributionExportButton);panel.append(el('p',result.kam?'Valid indexed pixels · KAM in degrees · before colour clipping':'Normalization interior · current processing · before colour clipping','hint'));
+  tail.onchange=async()=>{const value=Number(tail.value),valid=tail.value.trim()!==''&&Number.isFinite(value)&&value>=0&&value<50;tail.setCustomValidity(valid?'':'Use a percentile from 0 up to 50 (exclusive).');if(!valid){tail.reportValidity();return}current.options.distribution_percentile=value;persist();tail.disabled=true;panel.setAttribute('aria-busy','true');distributionStatus.textContent='Updating percentiles…';
+   try{if(await refreshDistributions(result)){draw();distributionStatus.textContent=''}}catch(error){if(current?.result===result)distributionStatus.textContent=error.message}finally{if(current?.result===result){tail.disabled=false;panel.setAttribute('aria-busy','false')}}};
+  const body=el('div',undefined,'eds-distribution-plot');controls.append(distributionStatus);panel.append(body);if(current.distributionExportButton)panel.append(current.distributionExportButton);panel.append(el('p',result.kam?'Valid indexed pixels · KAM in degrees · before colour clipping':'Normalization interior · current processing · before colour clipping','hint'));
   const draw=()=>{const group=window.aztecDistributions.selected(result,current.options.distribution_channel);select.value=result.kam?(current.options.distribution_view||'histogram'):group.id;pair.textContent=group.percentiles.map(value=>'P'+window.aztecDistributions.number(value)).join(' / ');const names=Object.fromEntries(result.rows.map(row=>[row.acquisition,exportLabel(row)]));body.replaceChildren(window.aztecDistributions.svg(group,result.rows,names,{view:result.kam?current.options.distribution_view:'histogram',xMin:result.kam?current.options.distribution_x_min:null,xMax:result.kam?current.options.distribution_x_max:null,markers:current.options.distribution_markers,colours:Object.fromEntries(result.rows.map(row=>[row.acquisition,labelColour(row)]))}))};
   select.onchange=()=>{current.options[result.kam?'distribution_view':'distribution_channel']=select.value;persist();draw()};draw();return details;
  }
  function refreshExportPreview(){const wrap=$('eds-analysis-views').querySelector('.eds-export-preview');if(wrap&&current?.result)renderExportPreview(wrap,current.result)}
+ function exportPreviewLoaders(result,options,comparison){
+  const columns=window.aztecMapLayout.columns(result,selectedSignals(),options),layout=window.aztecMapLayout.grid(result.rows.length,columns.length,options.transpose),loading=el('span',undefined,'eds-export-preview-loaders');
+  loading.setAttribute('role','status');loading.setAttribute('aria-label','Updating export preview');
+  const aspect=window.aztecMapLayout.aspect?.(result,options)||1,tileSize=320,tileHeight=tileSize/aspect,gap=5,margin=8;
+  const legend=options.show_colour_scale!==false&&result.normalisation!=='none'&&options.eds_layout!=='layered'&&(!comparison||result.scale_scope==='all');
+  const mapWidth=margin*2+layout.columns*tileSize+(layout.columns-1)*gap+(legend?100:0),mapHeight=margin*2+layout.rows*tileHeight+(layout.rows-1)*gap;
+  for(let row=0;row<result.rows.length;row++)for(let column=0;column<columns.length;column++){
+   const [displayRow,displayColumn]=layout.position?layout.position(row,column):[row,column],cell=el('span',undefined,'eds-export-preview-loader'),ring=el('span',undefined,'eds-loading-ring');
+   cell.style.left=100*(margin+displayColumn*(tileSize+gap))/mapWidth+'%';cell.style.top=100*(margin+displayRow*(tileHeight+gap))/mapHeight+'%';cell.style.width=100*tileSize/mapWidth+'%';cell.style.height=100*tileHeight/mapHeight+'%';
+   ring.setAttribute('aria-hidden','true');cell.append(ring);loading.append(cell);
+  }
+  return loading;
+ }
  async function renderExportPreview(wrap,result){
   const context=current,request=String(Number(wrap.dataset.request||0)+1);wrap.dataset.request=request;wrap.classList.add('eds-export-preview');wrap.setAttribute('aria-busy','true');
   if(!wrap.previewObservers){wrap.previewObservers=[];plotObservers.push({disconnect(){for(const observer of wrap.previewObservers)observer.disconnect();wrap.previewObservers=[]}})}
   for(const observer of wrap.previewObservers)observer.disconnect();wrap.previewObservers=[];
-  const status=el('p','Rendering export preview…','hint');status.setAttribute('role','status');wrap.replaceChildren(status);
   const options={...context.options},columns=window.aztecMapLayout.columns(result,selectedSignals(),options),layout=window.aztecMapLayout.grid(result.rows.length,columns.length,options.transpose);wrap.style.width=`min(100%,${layout.columns*360}px)`;
+  const previous=wrap.querySelector?.('img')?.src||context.exportPreviewSrc,status=el('p',previous?'Updating export preview…':'Rendering export preview…','hint');status.setAttribute('role','status');
+  if(previous){
+   const retained=el('img');retained.alt='Previous map comparison while the export preview updates';retained.src=previous;
+   wrap.replaceChildren(retained,exportPreviewLoaders(result,options,context.comparison));wrap.classList.add('eds-export-preview-updating')
+  }else wrap.replaceChildren(status);
   const settings={kind:'map',result,options,comparison:context.comparison,signals:selectedSignals(),names:Object.fromEntries(result.rows.map(row=>[row.acquisition,exportLabel(row)])),colours:Object.fromEntries(result.rows.map(row=>[row.acquisition,labelColour(row)]).filter(([,colour])=>colour)),crops:Object.fromEntries(result.rows.map(row=>[row.acquisition,cropCentres.get(itemKey(row.acquisition))]))};
   try{
    const image=el('img');image.alt='Map comparison as exported';image.src=await window.aztecExport.png(settings);await image.decode();
    if(current!==context||!wrap.isConnected||wrap.dataset.request!==request)return;
-   wrap.replaceChildren(image);wrap.setAttribute('aria-busy','false');linkMapHover([{cell:wrap,img:image}],null,'As exported',wrap.previewObservers);
-  }catch(error){if(current!==context||!wrap.isConnected||wrap.dataset.request!==request)return;status.textContent=error.message;status.className='eds-channel-error';wrap.setAttribute('aria-busy','false')}
+   context.exportPreviewSrc=image.src;wrap.replaceChildren(image);wrap.classList.remove('eds-export-preview-updating');wrap.setAttribute('aria-busy','false');linkMapHover([{cell:wrap,img:image}],null,'As exported',wrap.previewObservers);
+  }catch(error){if(current!==context||!wrap.isConnected||wrap.dataset.request!==request)return;status.textContent=error.message;status.className='eds-channel-error';wrap.classList.remove('eds-export-preview-updating');if(previous)wrap.replaceChildren(wrap.querySelector('img'),status);else wrap.replaceChildren(status);wrap.setAttribute('aria-busy','false')}
  }
  function renderComparison(root,result){
   const normalized=result.normalisation!=='none',legendRows=new Set(window.aztecIpfLegend.selected(result,current.options).map(row=>row.acquisition)),kamLegendRows=new Set(window.aztecKamLegend.selected(result,current.options).map(row=>row.acquisition));

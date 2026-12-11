@@ -132,3 +132,5 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
  #fig-slot-title{font-size:12px;max-width:35%;overflow:hidden;text-overflow:ellipsis}
 }
 @media(max-width:480px){.fig-annotation-fields{grid-template-columns:minmax(50px,1fr) 58px 45px 65px;gap:4px}}
+
+#fig-scale-unit-label[hidden]{display:none}#fig-scale-unit{width:65px;min-height:25px;padding:3px 5px;font-size:11px}

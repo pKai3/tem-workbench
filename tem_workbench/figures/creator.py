@@ -1,6 +1,7 @@
 """Read-only image inspection and reproducible, calibrated panel rendering."""
 import base64
 from datetime import datetime
+from decimal import Decimal
 from functools import lru_cache
 import hashlib
 from io import BytesIO
@@ -30,6 +31,9 @@ INSPECTION_VERSION = 11
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
 MAX_PREVIEW_PIXELS = 16_000_000
+BADGE_SHADE = (5, 10, 16, 200)
+SCALE_LABEL_ENLARGEMENT = 1.3
+SCALE_UNITS = {'nm': ('nm', 1), 'um': ('µm', 1000), 'mm': ('mm', 1_000_000)}
 
 
 def _source(path):
@@ -516,17 +520,17 @@ def footer_preview(path, content_height, *, dm_reader=None):
     return stream.getvalue()
 
 
-@lru_cache(maxsize=2)
-def _system_ui_font_path(semibold):
+@lru_cache(maxsize=3)
+def _system_ui_font_path(semibold, bold=False):
     if sys.platform == 'darwin':
         return Path('/System/Library/Fonts/SFNS.ttf')
     if os.name == 'nt':
-        return Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / ('seguisb.ttf' if semibold else 'segoeui.ttf')
+        return Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / ('segoeuib.ttf' if bold else 'seguisb.ttf' if semibold else 'segoeui.ttf')
     executable = shutil.which('fc-match')
     if executable:
         try:
             result = subprocess.run([executable, '-f', '%{file}',
-                                     'system-ui:style=Semibold' if semibold else 'system-ui'],
+                                     'system-ui:style=Bold' if bold else 'system-ui:style=Semibold' if semibold else 'system-ui'],
                                     capture_output=True, text=True, timeout=2, check=False)
             if result.returncode == 0 and result.stdout.strip():
                 return Path(result.stdout.strip())
@@ -535,29 +539,69 @@ def _system_ui_font_path(semibold):
     return None
 
 
-def _font(size, *, system_ui=False, semibold=False):
+def _font(size, *, system_ui=False, semibold=False, bold=False):
     if system_ui:
-        path = _system_ui_font_path(semibold)
+        path = _system_ui_font_path(semibold, bold)
         if path and path.is_file():
             try:
                 font = ImageFont.truetype(path, size)
-                if semibold and sys.platform == 'darwin':
-                    font.set_variation_by_name('Semibold')
+                if (semibold or bold) and sys.platform == 'darwin':
+                    font.set_variation_by_name('Bold' if bold else 'Semibold')
                 return font
             except (OSError, ValueError):
                 pass
     try:
         font = ImageFont.truetype(RESOURCES / 'NotoSans.ttf', size)
-        if semibold:
-            font.set_variation_by_name('SemiBold')
+        if semibold or bold:
+            font.set_variation_by_name('Bold' if bold else 'SemiBold')
         return font
     except (OSError, ValueError):
         return ImageFont.load_default(size=size)
 
 
-def _scale_label(value_nm):
-    unit, value = ('µm', value_nm / 1000) if value_nm >= 1000 else ('nm', value_nm)
-    return f'{value:g} {unit}'
+def _scale_number(value_nm, unit):
+    # Nice distances have few significant figures. Keep decimal labels exact
+    # and readable instead of making an unsuitable unit look short via 1e-6.
+    value = format(Decimal(f'{value_nm:g}') / SCALE_UNITS[unit][1], 'f')
+    return value.rstrip('0').rstrip('.') if '.' in value else value
+
+
+def _scale_label(value_nm, unit=None):
+    if unit is None:
+        unit = 'mm' if value_nm >= 1_000_000 else 'um' if value_nm >= 1000 else 'nm'
+    return f'{_scale_number(value_nm, unit)} {SCALE_UNITS[unit][0]}'
+
+
+def _figure_scale_unit(recipe):
+    mode, unit = recipe.get('scale_unit_mode', 'free'), recipe.get('scale_unit', 'um')
+    if mode not in ('free', 'fixed') or not isinstance(unit, str) or unit not in SCALE_UNITS:
+        raise ValueError('Choose Free or Fixed scale units and nm, µm or mm.')
+    if mode == 'fixed':
+        return unit
+    aspect = _figure_aspect(recipe)
+    distances = []
+    for slot in recipe.get('slots', []):
+        if not slot.get('path') or slot.get('scale_mode') == 'keep':
+            continue
+        try:
+            width = float(slot.get('width') or 0)
+            height = float((slot.get('content_height') or slot.get('height') or 0)
+                           if _crop_metadata(slot, recipe.get('crop_metadata', True))
+                           else (slot.get('height') or 0))
+            zoom = float(slot.get('zoom', 1))
+            pixel_size = (float(slot.get('pixel_size_nm') or 0) if slot.get('scale_mode') == 'metadata'
+                          else float(slot.get('scale_nm') or 0) / float(slot.get('bar_px') or 0))
+            if all(math.isfinite(v) and v > 0 for v in (width, height, zoom, pixel_size)):
+                # Physical crop width is independent of preview/export resolution.
+                distances.append(_nice_bar(pixel_size * min(width, height * aspect) / zoom, 1))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue  # Uncalibrated preview panels do not choose the shared unit.
+    if not distances:
+        return 'um'
+    def cost(candidate):
+        labels = [_scale_number(distance, candidate) for distance in distances]
+        return (sum(sum(c.isdigit() for c in label) for label in labels), sum(map(len, labels)))
+    return min(SCALE_UNITS, key=cost)
 
 
 def _label_ink(hex_colour):
@@ -669,11 +713,15 @@ def _annotations(panel, slot):
     return image.convert('RGB')
 
 
+def _badge_font(width, *, bold=False):
+    return _font(max(18, round(width * 18 / 320)), system_ui=True, semibold=not bold, bold=bold)
+
+
 def _badge(panel, label, colour, reserved_right=0):
     if colour is not None and (not isinstance(colour, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', colour)):
         raise ValueError('Use #RRGGBB for the panel label colour.')
     width = panel.width
-    font = _font(max(18, round(width * 18 / 320)), system_ui=True, semibold=True)
+    font = _badge_font(width)
     overlay = Image.new('RGBA', panel.size)
     draw = ImageDraw.Draw(overlay)
     label = str(label)[:120]
@@ -690,7 +738,7 @@ def _badge(panel, label, colour, reserved_right=0):
     bounds = draw.textbbox((0, 0), label, font=font, stroke_width=stroke)
     text_width, text_height = bounds[2] - bounds[0], bounds[3] - bounds[1]
     draw.rounded_rectangle((x, y, x + text_width + 2 * padding, y + text_height + 2 * padding),
-                           radius=max(4, round(width * 4 / 320)), fill=colour or (5, 10, 16, 200))
+                           radius=max(4, round(width * 4 / 320)), fill=colour or BADGE_SHADE)
     ink = _label_ink(colour) if colour else 'white'
     draw.text((x + padding - bounds[0], y + padding - bounds[1]), label, font=font,
               fill=ink, stroke_width=stroke, stroke_fill=ink)
@@ -740,16 +788,16 @@ def _metadata_badge(panel, lines):
     if not lines:
         return panel
     width = panel.width
-    font = _font(max(14, round(width * 12 / 320)), system_ui=True)
+    font = _badge_font(width, bold=True)
     padding = max(6, width // 70)
-    line_height = max(20, round(width * 16 / 320))
+    line_height = max(sum(font.getmetrics()), round(width * 24 / 320))
     parts, value_width, unit_width, gap = _metadata_layout(lines, font)
     box_width = math.ceil(value_width + gap + unit_width) + 2 * padding
     x, y = width - box_width - max(6, width // 80), max(6, width // 80)
     overlay = Image.new('RGBA', panel.size)
     draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle((x, y, x + box_width, y + len(lines) * line_height + padding),
-                           radius=max(4, width // 160), fill=(5, 10, 16, 200))
+                           radius=max(4, width // 160), fill=BADGE_SHADE)
     boundary = x + padding + value_width
     for index, (value, unit) in enumerate(parts):
         baseline = y + padding // 2 + index * line_height
@@ -762,17 +810,32 @@ def _metadata_badge(panel, lines):
 def _metadata_reserved(width, lines):
     if not lines:
         return 0
-    font = _font(max(14, round(width * 12 / 320)), system_ui=True)
+    font = _badge_font(width, bold=True)
     _, values, units, unit_gap = _metadata_layout(lines, font)
     return (math.ceil(values + units + unit_gap) + 2 * max(6, width // 70)
             + max(6, width // 80) + 12)
 
 
 def _nice_bar(nm_per_display_px, width):
+    """Keep the physical distance independent of label formatting."""
     target = nm_per_display_px * width * .17
     exponent = math.floor(math.log10(target))
     candidates = [step * 10 ** power for power in range(exponent - 1, exponent + 2) for step in (1, 2, 5)]
     return min(candidates, key=lambda value: abs(math.log(value / target)))
+
+
+def _scale_font(width, style, label, length):
+    """Enlarge the label to fit the calibrated bar, never shorten the distance."""
+    minimum, nominal = (20, 24) if style == 'plaque' else (19, 14)
+    size = round(max(minimum, round(width * nominal / 320)) * SCALE_LABEL_ENLARGEMENT)
+    required = length + (5 if style == 'standard' else 1)
+    while True:
+        font = _font(size, system_ui=True, bold=True)
+        bounds = font.getbbox(label)
+        text_width = bounds[2] - bounds[0]
+        if text_width >= required:
+            return font
+        size = max(size + 1, math.ceil(size * required / max(1, text_width)))
 
 
 def _tone_target(slots, aspect, figure_crop_metadata=True, dm_reader=None):
@@ -987,7 +1050,7 @@ def _adjust_tone(image, slot, target):
 
 def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure_sharpness=1,
            figure_crop_metadata=True, figure_scale_bar_overlay=True,
-           figure_scale_bar_position='left', dm_reader=None):
+           figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None):
     source = _source(slot['path'])
     if _digest(source) != slot.get('sha256'):
         raise ValueError(f'{source.name} changed since this panel was saved. Replace it explicitly.')
@@ -1045,24 +1108,23 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
     if not (math.isfinite(bar_px) and math.isfinite(scale_nm) and bar_px > 0 and scale_nm > 0):
         raise ValueError('Scale bar length and value must be positive.')
     nm_per_display_px = scale_nm / bar_px * (crop_w / width)
+    style = slot.get('scale_style', 'standard')
+    if style not in ('standard', 'plaque'):
+        raise ValueError('Choose a supported scale bar style.')
     chosen_nm = _nice_bar(nm_per_display_px, width)
     length = round(chosen_nm / nm_per_display_px)
     if not 0 < length < width * .4:
         raise ValueError('Scale bar would not fit this panel.')
+    label = _scale_label(chosen_nm, figure_scale_unit)
+    font = _scale_font(width, style, label, length)
     draw = ImageDraw.Draw(image)
     margin = max(16, round(width * .035))
-    bar_height = max(5, round(width * .008))
+    bar_height = round(max(5, round(width * .008)) * 1.5)
     position = slot.get('scale_position') or figure_scale_bar_position
     if position not in ('left', 'right'):
         raise ValueError('Choose Left or Right for the scale bar.')
-    x = margin if position == 'left' else width - margin - length
     y = height - margin - bar_height
-    style = slot.get('scale_style', 'standard')
-    if style not in ('standard', 'plaque'):
-        raise ValueError('Choose a supported scale bar style.')
     if style == 'plaque':
-        label = _scale_label(chosen_nm)
-        font = _font(max(20, round(width * 24 / 320)), system_ui=True, semibold=True)
         label_box = draw.textbbox((0, 0), label, font=font)
         label_width = label_box[2] - label_box[0]
         label_height = label_box[3] - label_box[1]
@@ -1072,25 +1134,32 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
         plaque_x = margin if position == 'left' else width - margin - plaque_width
         plaque_y = height - margin - plaque_height
         draw.rectangle((plaque_x, plaque_y, plaque_x + plaque_width, plaque_y + plaque_height), fill='black')
-        bar_x = plaque_x + (plaque_width - length) / 2
-        draw.rectangle((round(bar_x), plaque_y + inset, round(bar_x + length), plaque_y + inset + bar_height), fill='white')
+        bar_x = round(plaque_x + (plaque_width - length) / 2)
+        draw.rectangle((bar_x, plaque_y + inset, bar_x + length, plaque_y + inset + bar_height), fill='white')
         draw.text((round(plaque_x + (plaque_width - label_width) / 2 - label_box[0]),
                    round(plaque_y + 2 * inset + bar_height - label_box[1])),
                   label, font=font, fill='white')
         return image
-    draw.rectangle((x - 2, y - 2, x + length + 2, y + bar_height + 2), fill='black')
-    draw.rectangle((x, y, x + length, y + bar_height), fill='white')
-    label = _scale_label(chosen_nm)
-    font = _font(max(19, round(width * 14 / 320)), system_ui=True)
     stroke = max(2, width // 300)
     bounds = draw.textbbox((0, 0), label, font=font, stroke_width=stroke)
     label_width = bounds[2] - bounds[0]
-    label_x = min(max(x + (length - label_width) / 2 - bounds[0], margin),
-                  width - margin - label_width - bounds[0])
+    content_x = margin if position == 'left' else width - margin - label_width
+    label_x = content_x - bounds[0]
+    x = round(content_x + (label_width - length) / 2)
     label_y = y - max(7, round(width * .008)) - bounds[3]
+    overlay = Image.new('RGBA', image.size)
+    draw = ImageDraw.Draw(overlay)
+    padding = max(6, round(width * 7 / 320))
+    draw.rounded_rectangle((min(x - 2, label_x + bounds[0]) - padding,
+                            label_y + bounds[1] - padding,
+                            max(x + length + 2, label_x + bounds[2]) + padding,
+                            y + bar_height + 2 + padding),
+                           radius=max(4, width // 160), fill=BADGE_SHADE)
+    draw.rectangle((x - 2, y - 2, x + length + 2, y + bar_height + 2), fill='black')
+    draw.rectangle((x, y, x + length, y + bar_height), fill='white')
     draw.text((round(label_x), round(label_y)), label, font=font,
               fill='white', stroke_width=stroke, stroke_fill='black')
-    return image
+    return Image.alpha_composite(image.convert('RGBA'), overlay).convert('RGB')
 
 
 def _source_analysis(path):
@@ -1120,6 +1189,7 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     scale_bar_position = recipe.get('scale_bar_position', 'left')
     if scale_bar_position not in ('left', 'right'):
         raise ValueError('Choose Left or Right for the figure scale bars.')
+    scale_unit = _figure_scale_unit(recipe)
     padding = int(recipe.get('image_padding', 36))
     if not 0 <= padding <= 200:
         raise ValueError('Image padding must be between 0 and 200 pixels.')
@@ -1177,7 +1247,8 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
             panel = _panel(slot, width, aspect, strict=not preview, tone_target=tone_target,
                            figure_sharpness=figure_sharpness, figure_crop_metadata=figure_crop_metadata,
                            figure_scale_bar_overlay=scale_bar_overlay,
-                           figure_scale_bar_position=scale_bar_position, dm_reader=dm_reader)
+                           figure_scale_bar_position=scale_bar_position,
+                           figure_scale_unit=scale_unit, dm_reader=dm_reader)
             label = str(slot.get('label') or Path(slot['path']).stem)[:120]
             lines = _metadata_lines(slot, metadata_overlay)
             reserved = _metadata_reserved(width, lines)
@@ -1218,12 +1289,14 @@ def panel_preview(slot, aspect=4 / 3, metadata_overlay=None, recipe=None, width=
     crop_metadata = recipe.get('crop_metadata', True) if recipe else True
     scale_bar_overlay = recipe.get('scale_bar_overlay', True) if recipe else True
     scale_bar_position = recipe.get('scale_bar_position', 'left') if recipe else 'left'
+    scale_unit = _figure_scale_unit(recipe or {'slots': [slot], 'aspect': aspect})
     tone_target = _tone_target(recipe.get('slots', []), aspect, crop_metadata, dm_reader) if recipe and recipe.get('match_tone') else None
     panel = _panel(slot, width, aspect, strict=False, tone_target=tone_target,
                    figure_sharpness=recipe.get('sharpness', 1) if recipe else 1,
                    figure_crop_metadata=crop_metadata,
                    figure_scale_bar_overlay=scale_bar_overlay,
-                   figure_scale_bar_position=scale_bar_position, dm_reader=dm_reader)
+                   figure_scale_bar_position=scale_bar_position,
+                   figure_scale_unit=scale_unit, dm_reader=dm_reader)
     lines = _metadata_lines(slot, metadata_overlay or [])
     reserved = _metadata_reserved(width, lines)
     if slot.get('label_visible', True):

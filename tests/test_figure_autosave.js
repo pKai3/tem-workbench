@@ -32,6 +32,7 @@ function setup(seed){
  section(' async function add(',' async function refreshLegacySlots(');
  // Bind the real save, switch, deletion and export button handlers.
  section("   $('fig-new').onclick=","   $('fig-tag-open').onclick=");
+ section("   $('fig-scale-units-free').onclick=","   $('fig-image-padding').onchange=");
  return {c,disk,requests,fields,async save(){const pending=c.WorkbenchWorkspace.flush();await tick();requests.at(-1).finish();assert.equal(await pending,true)}};
 }
 (async()=>{
@@ -54,6 +55,18 @@ function setup(seed){
  await save();
  const reopened=setup(disk);assert.equal(reopened.c.recipe.slots[0].annotations[0].text,'α_p');
  assert.equal(reopened.c.saved.one.slots[0].annotations[0].x,.55,'Named edits survive a full reload');
+
+ // Unit choices autosave, stay local to the figure, and survive reopening.
+ fields['fig-scale-units-fixed'].onclick();
+ c.$('fig-scale-unit').value='nm';fields['fig-scale-unit'].onchange();await save();
+ assert.equal(JSON.parse(disk[savedKey]).one.scale_unit_mode,'fixed');
+ assert.equal(JSON.parse(disk[savedKey]).one.scale_unit,'nm');
+ assert.equal(setup(disk).c.recipe.scale_unit,'nm');
+ fields['fig-saved'].value='two';fields['fig-saved'].onchange();assert.equal(c.recipe.scale_unit_mode,'free');
+ fields['fig-saved'].value='one';fields['fig-saved'].onchange();assert.equal(c.recipe.scale_unit,'nm');
+ fields['fig-scale-units-free'].onclick();await save();
+ assert.equal(setup(disk).c.recipe.scale_unit_mode,'free');
+ fields['fig-scale-units-fixed'].onclick();assert.equal(c.recipe.scale_unit,'nm','Free retains the chosen fixed unit');
 
  // Disk errors are visible and a retry retains the latest annotation edit.
  c.recipe.slots[0].annotations[0].text='β^2';c.annotationChanged();

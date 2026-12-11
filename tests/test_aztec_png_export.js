@@ -58,6 +58,12 @@ const settings={kind:'map',result,options:{png_background:'white',brightness:1,p
   assert.equal(!!range,enabled,'EDS colour range visibility applies to PNG output');
   if(enabled){const backing=log.find(c=>c.type==='roundedFill'&&c.colour==='#080e14bf');assert.ok(backing&&log.indexOf(backing)<log.indexOf(range),'EDS range has a shaded background behind the text')}
  }
+ const errorResult={...edsResult,mode:'both',rows:[{...edsResult.rows[0],tiles:[{channel:'V',label:'V',ratio_label:'V / Ti',error:'Median is zero; choose Mean or Off.',ratio_error:'Ratio denominator has no valid pixels.'}]}]};
+ await window.aztecExport.png({...settings,result:errorResult,signals:['V'],options:{...settings.options,denominator:'Ti'}});
+ const errorText=canvases.at(-1).log.filter(c=>c.type==='text').map(c=>c.text);
+ assert.ok(errorText.includes('Median is zero; choose Mean or Off.'),'Signal panels show their specific processing error');
+ assert.ok(errorText.includes('Ratio denominator has no valid pixels.'),'Ratio panels show their own specific processing error');
+ assert.ok(!errorText.includes('Unavailable'),'A specific processing error is not replaced by the generic fallback');
  for(const enabled of [true,false]){
   await window.aztecExport.png({...settings,result:{...edsResult,normalisation:'median',low:.7,high:1.3,scale_scope:'all'},signals:['V'],options:{...settings.options,show_colour_scale:enabled}});
   assert.equal(canvases.at(-1).log.some(c=>c.type==='text'&&c.text.includes('Relative to each map')),enabled,'Shared scale visibility follows the same switch');
