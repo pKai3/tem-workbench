@@ -35,12 +35,18 @@
  let view={cx:0,cy:0,scale:1,fit:true},undo=[],redo=[],dirty=false,editGeneration=0,saving=null,saveTimer=0,loadGeneration=0,frame=0,viewer=null,lastJobs='',comparisonEpoch=0;
  let resultEpoch=0,resultData=null,resultCanvas=null,resultFrame=0,resultCuts={};try{resultCuts=JSON.parse(localStorage.getItem('tem-segmentation-cutoffs')||'{}')||{}}catch{}
  let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,imageImporter=null;
+ let lastRemovedImage='',removingImage=false;
+ const samplePickers={};
+ for(const [inputId,studyId] of [['field-sample','field-study-group'],['new-sample','new-study-group'],['import-sample','import-study-group']]){
+  samplePickers[inputId]=SegmentationGrouping.mount($(inputId),()=>({images:config?.studies||[],project:inputId==='field-sample'?(detail?.study.source.project_id||detail?.study.source.source_id):$('project').value,study:$(studyId).value}));
+  $(studyId).addEventListener('input',()=>samplePickers[inputId].refresh());
+ }
  const canvas=$('training-canvas');let canvasWidth=1,canvasHeight=1;
  const strokeVisibility=$('stroke-visibility');try{const saved=localStorage.getItem('tem-segmentation-stroke-visibility');if(['0','1','2','3','4'].includes(saved))strokeVisibility.value=saved}catch{}
  strokeVisibility.onchange=()=>{try{localStorage.setItem('tem-segmentation-stroke-visibility',strokeVisibility.value)}catch{}requestDraw()};
  const navigation=document.createElement('select'),navigationLabel=document.createElement('label');navigationLabel.textContent='Navigation';navigation.setAttribute('aria-label','Editor navigation');for(const mode of ['trackpad','mouse']){const option=document.createElement('option');option.value=mode;option.textContent=mode==='mouse'?'Mouse':'Trackpad';navigation.append(option)}navigation.value=SegmentationViewer.getNavigation();navigation.title='Trackpad: scroll pans, Shift-scroll zooms. Mouse: scroll zooms, Shift-scroll pans. Pinch always zooms.';navigation.onchange=()=>SegmentationViewer.setNavigation(navigation.value);window.addEventListener('segmentation-navigation',e=>{navigation.value=e.detail});navigationLabel.append(navigation);
  const zoomPicker=SegmentationViewer.zoomControl('Editor zoom',value=>{if(value==='fit')fit();else if(raw){view.scale=Number(value)/100;view.fit=false;requestDraw()}});$('fit').before(navigationLabel,zoomPicker.label);
- function fail(error){const text=error?.message||String(error);$('error').textContent=text;if($('create-dialog').open)$('preparation-status').textContent=text}
+ function fail(error){const text=error?.message||String(error);$('error').textContent=text;if($('create-dialog').open)$('preparation-status').textContent=text;if($('field-dialog').open)$('field-error').textContent=text;if($('removed-images-dialog').open)$('removed-images-error').textContent=text}
  async function projectApi(action,body={}){const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
  function clearError(){$('error').textContent=''}
  async function api(action,body={}){const response=await fetch('/api/segmentation/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
@@ -88,6 +94,8 @@
  function controls(){
   if(!draft){$('undo').disabled=true;$('redo').disabled=true;selectionControls()}
   $('field-details').disabled=!sid;$('source-metadata').disabled=!detail;for(const id of ['checkpoint','train','add-class','rename-class','stroke-width','apply-preset'])$(id).disabled=!editable();
+  $('remove-image').disabled=!sid||removingImage||!config.image_removal||Boolean(detail?.editing_in_fiji||detail?.decoding);
+  $('remove-image').title=config.image_removal?'Keep original files, strokes and results. Restore through Removed images.':'Restart Workbench to enable image removal.';
   $('open-fiji').disabled=!editable()||Boolean(config.active);$('return-fiji').hidden=!detail?.editing_in_fiji;
   $('external-status').textContent=detail?.editing_in_fiji?'Fiji owns this edit session. Strokes are being recovered automatically.':detail?.decoding?'Importing editable strokes…':'';
   if(draft)classes();
@@ -114,7 +122,26 @@
   choices('condition','All conditions',studies.map(conditionName));if($('condition').value)studies=studies.filter(study=>conditionName(study)===$('condition').value);
   options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
   options($('source-image'),sourceImages.map(image=>[image.id,image.relative_path||image.name||image.path]),$('source-image').value);
+  const removed=removedImages();$('removed-images-open').hidden=!removed.length;$('removed-images-open').textContent='Removed images ('+removed.length+')…';
  }
+ function removedImages(){const project=$('project').value;return(config.removed_images||[]).filter(image=>!project||image.source.project_id===project||image.source.source_id===project)}
+ function renderRemovedImages(){
+  const host=$('removed-images-list');host.replaceChildren();
+  for(const image of removedImages()){
+   const row=document.createElement('div');row.className='seg-removed-row';const text=document.createElement('span');text.textContent=image.name+' · '+groupName(image)+' · '+sampleName(image)+' · '+conditionName(image);
+   const restore=document.createElement('button');restore.textContent='Restore';restore.setAttribute('aria-label','Restore '+image.name);restore.onclick=guarded(async()=>{restore.disabled=true;try{await restoreRemovedImage(image.id);renderRemovedImages()}finally{restore.disabled=false}});row.append(text,restore);host.append(row);
+  }
+  if(!host.children.length)host.textContent='No removed images in this project.';
+ }
+ async function restoreRemovedImage(id){await api('restore-image',{study:id});await refresh();if(lastRemovedImage===id){lastRemovedImage='';$('image-removal-notice').hidden=true}}
+ $('removed-images-open').onclick=()=>{$('removed-images-error').textContent='';renderRemovedImages();$('removed-images-dialog').showModal()};
+ $('dismiss-image-removal').onclick=()=>{$('image-removal-notice').hidden=true};
+ $('undo-image-removal').onclick=guarded(async()=>{const id=lastRemovedImage;if(id){await restoreRemovedImage(id);await loadStudy(id)}});
+ $('remove-image').onclick=guarded(async()=>{
+  const id=sid,name=detail.study.name;removingImage=true;controls();
+  try{await flush();await api('remove-image',{study:id});lastRemovedImage=id;$('field-dialog').close();await refresh();await loadStudy($('study').value||$('study').options[1]?.value||'');$('image-removal-message').textContent=name+' removed from study.';$('image-removal-notice').hidden=false}
+  finally{removingImage=false;controls()}
+ });
  async function loadSourceImages(){const epoch=++imageListEpoch,project=$('project').value;const data=await api('images',{project});if(epoch!==imageListEpoch||project!==$('project').value)return;sourceImages=data.images;populate()}
  async function initialiseProjects(){
   const response=await fetch('/api/config');projectConfig=await response.json();if(!response.ok)throw new Error(projectConfig.error||'Cannot read project settings');await WorkbenchWorkspace.configure(projectConfig);
@@ -146,6 +173,8 @@
   $('restore-version').disabled=!ready||!editable();$('predict-version').disabled=!ready||!v?.classifier||Boolean(detail?.editing_in_fiji);$('export-version').disabled=!ready;
   $('version-info').textContent=v?`${v.traces?.length||0} saved strokes · ${v.settings.trees} trees · σ ${v.settings.minimum_sigma}–${v.settings.maximum_sigma} · ${v.probabilities?'probabilities saved':v.model_training_status}`:'No saved versions';
   $('version-info').title=v?.classifier?'Classifier: '+modelUI.name(v.model_ref||{image:sid,version:v.id}):'';
+  const prediction=v?.classifier&&detail?modelUI.predictionContext(detail.study,v.model_ref||{image:sid,version:v.id}):'';
+  $('version-prediction-context').textContent=prediction;$('version-prediction-context').hidden=!prediction;$('predict-version').title=prediction||'Select a saved version containing a trained classifier.';
  }
  function renderVersions(preferredVersion){
   const versions=detail?.versions||[];
@@ -261,7 +290,7 @@
  $('rename-managed-class').onclick=()=>classEdit(()=>{const index=Number($('manage-class').value),name=className($('class-name').value,index);if(name===draft.classes[index])return;remember();draft.classes[index]=name;classes();changed();requestDraw();fillClassManager(index)});
  $('add-managed-class').onclick=()=>classEdit(()=>{if(draft.classes.length>=16)throw new Error('Weka supports up to 16 classes here.');const name=className($('new-class-name').value);remember();draft.classes.push(name);selectedClass=draft.classes.length-1;$('new-class-name').value='';classes();changed();requestDraw();fillClassManager()});
  $('remove-class').onclick=()=>classEdit(()=>{const index=Number($('manage-class').value),target=$('class-remove-action').value==='move'?Number($('class-move-target').value):null,next=removeClass(draft.classes,draft.strokes,index,target);remember();draft.classes=next.classes;draft.strokes=next.strokes;selectedClass=selectedClass===index?Math.min(index,draft.classes.length-1):selectedClass>index?selectedClass-1:selectedClass;classes();changed();requestDraw();fillClassManager(selectedClass)});
- async function run(action){if(requireFiji())return;await flush();const version=draft.parent_version||detail.study.versions.at(-1);await api('run',{study:sid,action,version,settings:draft.settings,label:action==='train'?$('experiment-name').value||'Experiment '+(detail.versions.length+1):action==='checkpoint'?'Checkpoint '+(detail.versions.length+1):'Fiji edit session'});await refresh()}
+ async function run(action){if(requireFiji())return;await flush();const version=draft.parent_version||detail.study.versions.at(-1);await api('run',{study:sid,action,version,settings:draft.settings,label:action==='train'?$('experiment-name').value||'Experiment '+(detail.versions.length+1):action==='checkpoint'?'Saved version '+(detail.versions.length+1):'Fiji edit session'});await refresh()}
  $('checkpoint').onclick=guarded(()=>run('checkpoint'));$('train').onclick=guarded(()=>modelUI.open());$('open-fiji').onclick=guarded(()=>run('gui'));$('return-fiji').onclick=guarded(()=>api('return'));
  $('study').onchange=guarded(()=>loadStudy($('study').value));for(const id of ['project','study-group','sample','condition'])$(id).onchange=guarded(async()=>{populate();await loadStudy($('study').value||$('study').options[1]?.value||'');if(id==='project')await loadSourceImages()});
  $('tab-edit').onclick=()=>{$('editor').hidden=false;$('comparison-panel').hidden=true;$('tab-edit').setAttribute('aria-pressed','true');$('tab-compare').setAttribute('aria-pressed','false');requestDraw()};
@@ -295,19 +324,19 @@
  $('new-study').onclick=guarded(()=>imageImporter.open('single'));
  $('browse-source-image').onclick=guarded(()=>imageImporter.open('single'));
  $('import-sample-folder').onclick=guarded(()=>imageImporter.open('folder'));
- $('import-session').onclick=()=>{if(requireFiji())return;$('import-study-group').value=$('study-group').value;$('import-condition').value=$('condition').value;$('import-sample').value=$('sample').value;$('import-dialog').showModal()};
+ $('import-session').onclick=()=>{if(requireFiji())return;$('import-study-group').value=$('study-group').value;$('import-condition').value=$('condition').value;$('import-sample').value=$('sample').value;samplePickers['import-sample'].refresh();$('import-dialog').showModal()};
  $('source-metadata').onclick=()=>{if(!detail)return;$('metadata-content').textContent=JSON.stringify({source:detail.study.source,calibration:detail.study.calibration,dimensions:[detail.study.width,detail.study.height]},null,2);$('metadata-dialog').showModal()};
  function requireFiji(){if(!config.runtime.setup_required)return false;$('setup-reason').textContent=config.runtime.available?'Fiji was found, but Trainable Weka Segmentation was not detected. Install or update that plugin in Fiji, then check again.':'Fiji is needed to train models and open its editor. Install Fiji to enable these actions; saved comparisons remain available.';$('setup-status').textContent='';$('setup-dialog').showModal();return true}
  $('setup-configure').onclick=()=>{$('setup-dialog').close();$('runtime-open').click()};
  $('setup-check').onclick=guarded(async()=>{await api('detect');await refresh();if(!config.runtime.setup_required)$('setup-dialog').close();else $('setup-status').textContent='Fiji with Trainable Weka Segmentation is still unavailable. Select its installed executable, or finish installation.'});
- $('field-details').onclick=()=>{if(!detail)return;$('field-study-group').value=detail.study.study_group||'';$('field-condition').value=conditionName(detail.study);$('field-sample').value=detail.study.sample||'';$('field-label').value=detail.study.field_label||detail.study.name;$('field-dialog').showModal()};
+ $('field-details').onclick=()=>{if(!detail)return;$('field-error').textContent='';$('field-study-group').value=detail.study.study_group||'';$('field-condition').value=conditionName(detail.study);$('field-sample').value=detail.study.sample||'';samplePickers['field-sample'].refresh();$('field-label').value=detail.study.field_label||detail.study.name;$('field-dialog').showModal()};
  $('field-form').onsubmit=guarded(async e=>{e.preventDefault();await api('organize',{study:sid,study_group:$('field-study-group').value,sample:$('field-sample').value,condition:$('field-condition').value,field_label:$('field-label').value});$('field-dialog').close();await refresh();await loadStudy(sid)});
  $('runtime-open').onclick=()=>{for(const k of ['executable','memory_gb','threads'])$(k).value=config.runtime[k];$('runtime-info').textContent=config.runtime.weka_plugin||'Choose a Fiji installation with Trainable Weka Segmentation.';$('runtime-dialog').showModal()};
  $('runtime-form').onsubmit=guarded(async e=>{e.preventDefault();await api('configure',Object.fromEntries(['executable','memory_gb','threads'].map(k=>[k,$(k).value])));$('runtime-dialog').close();await refresh();requireFiji()});
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:$('project').value||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
- imageImporter=SegmentationImport.mount({api,context:()=>({project:$('project').value,study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
+ imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:$('project').value,study_group:$('study-group').value||detail?.study.study_group||'',condition:$('condition').value||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=$('study-group').value||detail?.study.study_group||'';$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
  (async()=>{try{await refresh();await initialiseProjects();requireFiji();const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}setInterval(()=>refresh().catch(fail),2000)}catch(e){fail(e)}})();
 })();

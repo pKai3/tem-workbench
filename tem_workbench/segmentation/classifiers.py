@@ -63,7 +63,7 @@ class Classifiers:
         return None
 
     def assign(self, sid, level, ref):
-        image = self.store.study(sid)
+        image = self.store.active_study(sid)
         lengths = {'study': 2, 'sample': 3, 'condition': 4, 'image': 5}
         if level not in lengths: raise ValueError('Choose Study, Sample, Condition or Image override.')
         path = [*group_path(image), sid][:lengths[level]]

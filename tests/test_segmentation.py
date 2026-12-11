@@ -238,6 +238,51 @@ class SegmentationTests(unittest.TestCase):
         catalog=models.catalog();self.assertEqual(len(catalog),1)
         self.assertEqual(catalog[0]['versions'][0]['training_images'],[],'Do not invent training evidence for imported models')
 
+    def test_remove_restore_keeps_artifacts_groups_and_shared_classifier_references(self):
+        self.store.organize(self.sid, dict(study_group='Study',sample='A',condition='6k'))
+        model = self.model_fixture()
+        other = self.store.create(self.root,'Replicate',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        self.store.organize(other['id'],dict(study_group='Study',sample='A',condition='6k'))
+        Classifiers(self.store).assign(other['id'],'condition',model)
+        folder = self.store.folder(self.sid)
+        protected = {p:p.read_bytes() for p in folder.rglob('*') if p.is_file() and p.name != 'study.json'}
+        original = self.store.study(self.sid)
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        removed = service.api('remove-image', {'study':self.sid})
+        self.assertTrue(removed['removed_from_study_at'])
+        state = service.status()
+        self.assertEqual([i['id'] for i in state['studies']],[other['id']])
+        self.assertEqual(state['removed_images'][0]['id'],self.sid)
+        self.assertEqual(state['image_status'][other['id']]['assignment']['ref'],model)
+        self.assertEqual(state['classifiers'][0]['versions'][0]['ref'],model)
+        service.thread = SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            job = service.submit(other['id'],'predict',{'model_ref':model})
+            self.assertEqual(job['model_ref'],model)
+            with self.assertRaisesRegex(ValueError,'Restore this image'):service.submit(self.sid,'train',{})
+            with self.assertRaisesRegex(ValueError,'Restore this image'):service.submit(other['id'],'train',{'training_images':[self.sid]})
+        with self.assertRaisesRegex(ValueError,'Restore this image'):service.save_draft(self.sid,service.store.draft(self.sid))
+        with self.assertRaisesRegex(ValueError,'Restore this image'):service.store.organize(self.sid,{'sample':'Changed'})
+        restarted = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        restored = restarted.api('restore-image',{'study':self.sid})
+        self.assertEqual(restored,original)
+        self.assertEqual(len(restarted.status()['studies']),2)
+        self.assertFalse(restarted.status()['removed_images'])
+        self.assertEqual({p:p.read_bytes() for p in protected},protected)
+
+    def test_removal_waits_for_jobs_using_target_training_or_model_image(self):
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        for extra in ({'study':self.sid}, {'training_images':[{'image_id':self.sid}]}, {'model_ref':{'image':self.sid}}):
+            for state in ('queued','running','editing'):
+                service.jobs={'job':{'study':'other','state':state,**extra}}
+                with self.assertRaisesRegex(ValueError,'Finish or cancel'):service.remove_image(self.sid)
+                self.assertNotIn('removed_from_study_at',self.store.study(self.sid))
+        service.jobs={}
+        original=(self.store.folder(self.sid)/'study.json').read_bytes()
+        with patch('tem_workbench.segmentation.store.atomic_json',side_effect=OSError('Disk unavailable')):
+            with self.assertRaises(OSError):service.remove_image(self.sid)
+        self.assertEqual((self.store.folder(self.sid)/'study.json').read_bytes(),original)
+
     def test_pooled_training_freezes_each_image_once_and_combines_class_coverage(self):
         other=self.store.create(self.root,'Second size',np.zeros((20,24),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
         for i,sid in enumerate([self.sid,other['id']]):
@@ -350,6 +395,9 @@ class SegmentationTests(unittest.TestCase):
         draft['strokes']=[dict(id='kept',class_index=0,points=[[1,1],[3,3]])];service.store.save_draft(sid,draft)
         again=service.import_folder_image(body);self.assertTrue(again['existing']);self.assertEqual(again['image']['id'],sid)
         self.assertEqual(service.store.draft(sid)['strokes'][0]['id'],'kept')
+        service.remove_image(sid)
+        with self.assertRaisesRegex(ValueError,'Restore it from Removed images'):service.import_folder_image(body)
+        service.store.set_removed(sid,False)
         source.write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'source changed'):service.import_folder_image(body)
 

@@ -10,6 +10,10 @@ The hierarchy is **Project → Study → Sample → Condition → Image → Save
 
 **Add image** opens a thumbnail browser using the same tile renderer and thumbnail service as Figures. Search by filename/subfolder and filter by folder or file type; adjust preview size. Select a single 2D grayscale source, then set its Study, Sample, Condition and optional image label. Existing labels can be changed through **Image details**. The top selectors filter existing images; **Saved version** selects the checkpoint to review.
 
+**Sample** offers existing samples in the selected project/study and **Add new sample…**. The latter opens a name field; the new sample becomes reusable after the image is saved or imported. This selector is used in image details, single-image creation, Weka import and folder import. Conditions remain editable labels; optional immediate-subfolder grouping sets them during folder import. Filenames and image appearance do not automatically determine samples or conditions.
+
+**Image details → Remove from study** hides the image from active image lists and training/group-prediction selection. It keeps source files, strokes, checkpoints and classifier references. Use the immediate **Undo** notice, or **Removed images → Restore** after reopening Workbench, to return it to its original study/sample/condition. Shared classifiers trained on a removed image remain usable; historical training inputs and predictions remain in the classifier panel. Removal is blocked while an active/queued Fiji job uses that image. There is no permanent-delete action here.
+
 **Use Figures crop & metadata preparation** runs the same inspection pipeline as Figures. It retains source metadata, suggests a specimen crop excluding a detected SEM footer, and lets you review the crop and physical calibration. Existing Workbench calibration takes precedence over a fresh estimate. If no scale is available, choose uncalibrated pixels or enter a scale. This preparation is required for sources available only through the shared Figures listing. Originals and existing segmentation images are never recropped automatically.
 
 **Add folder as sample…** imports multiple project images together:
@@ -40,7 +44,7 @@ Choose **Trackpad** for two-finger scroll to pan and Shift-scroll to zoom, or **
 
 The fixed-width **Zoom** dropdown retains **Fit** and percentage presets. Fit recentres the specimen crop. Zoom-out stops at 90% of Fit; lower presets and 100% are disabled when below that limit. Panning stops at image edges; an image smaller than the viewport stays centred on that axis. Zoom follows the pointer until a boundary is reached. Bounds adapt to resizing and are also used in exported HTML comparisons. All area measurements cover the entire specimen crop.
 
-Strokes and settings autosave to disk with pending/error status and retry. **Save checkpoint** creates an immutable version containing editable ImageJ ROIs and the last compatible classifier. The classifier can predate newer strokes/settings; provenance records that distinction. **Restore strokes** restores the selected checkpoint's classes, strokes and settings.
+Strokes and settings autosave to disk with pending/error status and retry. **Save version** (previously Save checkpoint) creates an immutable version containing editable ImageJ ROIs and the last compatible classifier. The classifier can predate newer strokes/settings; provenance records that distinction. Saving a version does not retrain it. Working edits already autosave, and training automatically creates a saved version, so this action is useful mainly before substantial edits. **Restore strokes** restores the selected checkpoint's classes, strokes and settings.
 
 ## Classifier assignment and training
 
@@ -73,6 +77,8 @@ Native editing and native retraining operate on the current image. Use Workbench
 When a prediction finishes, **Edit & review** displays the multiclass overlay on the image. Each pixel receives the class with the largest original float score. Select a single phase to adjust its minimum probability cutoff and overlay opacity, view selected area, and export its mask. Result classes come from the selected saved version, independently of current draft classes.
 
 One managed Fiji job runs at a time, with configurable memory/thread limits under **Fiji settings** (initially 8 GB/two threads). The bottom-right activity popup shows active/queued work, a spinner and the current processing stage. A phase with no measurable percentage uses an indeterminate bar. **Fiji jobs** opens historical completed/failed/cancelled jobs separately. Return from a native editor to let queued work proceed. Cancellation affects only the owned process; completed versions are retained.
+
+**Predict** beside Saved version applies that version’s classifier to the selected image. **Predict assigned** uses the image’s inherited/overridden assignment. Both actions show a visible **Target → Classifier** readout with sample/condition and the exact saved classifier version; group buttons state the number of target images. Prediction applies a model without learning from new strokes.
 
 **Compare outputs** is a separate mode. Select baseline, trial and phase, then compare overlays, masks, probability scores or changed pixels with synchronized pan/zoom. **Hold A/B** temporarily displays A in the right pane. Link or independently change cutoffs; **Compare experiment settings** reports differences and saved stroke counts. Keep training selections fixed to isolate a settings change.
 

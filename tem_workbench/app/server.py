@@ -1033,7 +1033,7 @@ def make_handler(app):
             try:
                 self.check_origin()
                 url=urlparse(self.path); query=parse_qs(url.query)
-                if url.path in ('/segmentation', '/segmentation.js', '/segmentation-models.js', '/segmentation-import.js', '/image-browser.js', '/segmentation-viewer.js', '/segmentation.css'):
+                if url.path in ('/segmentation', '/segmentation.js', '/segmentation-models.js', '/segmentation-grouping.js', '/segmentation-import.js', '/image-browser.js', '/segmentation-viewer.js', '/segmentation.css'):
                     name = 'segmentation.html' if url.path == '/segmentation' else url.path[1:]
                     self.send((ROOT/'web'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
                 elif url.path == '/api/segmentation/status':

@@ -19,6 +19,7 @@
   function versions(){return families().flatMap(f=>f.versions.map((v,i)=>({...v,family:f,labelText:f.name+' · v'+(i+1)+' · '+v.label})))}
   function currentModel(){return versions().find(v=>key(v.ref)===versionKey)}
   function modelName(ref){return versions().find(v=>key(v.ref)===key(ref))?.labelText||'Saved classifier '+(ref?.version||'').slice(0,8)}
+  function predictionContext(image,ref){return 'Target: '+image.name+' ('+pathOf(image).slice(2).join(' / ')+') → Classifier: '+modelName(ref)}
   function options(el,rows,value){el.replaceChildren(...rows.map(([id,text])=>{const o=node('option',text);o.value=id;return o}));el.value=rows.some(r=>r[0]===value)?value:rows[0]?.[0]||''}
   function eligible(image){const {config,draft}=context(),t=config.image_status?.[image.id]?.training;return t?.strokes>0&&same(t.classes,draft?.classes)}
   function assignmentSelect(image,level,path){
@@ -47,7 +48,7 @@
     const tr=node('tr',undefined,'seg-group-row'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
     check.append(trainingCheck(members,p.at(-1)));name.style.paddingLeft=(8+depth*18)+'px';name.append(node('strong',p.at(-1)),node('small',members.length+(members.length===1?' image':' images')));
     assignment.append(assignmentSelect(members[0],level,p));
-    result.append(button('Predict group',()=>predictImages(members)));tr.append(check,name,assignment,result);rows.push(tr);
+    const predict=button('Predict '+members.length+(members.length===1?' image':' images'),()=>predictImages(members));predict.title='Apply each image’s assigned classifier to '+p.at(-1);result.append(predict);tr.append(check,name,assignment,result);rows.push(tr);
    };
    if(!list.length){body.replaceChildren();return}
    groupRow(list,'study',path.slice(0,2),0);
@@ -90,12 +91,12 @@
    const model=currentModel(),trained=$('classifier-trained-on'),applied=$('classifier-applied-to');trained.replaceChildren();applied.replaceChildren();
    $('classifier-provenance').textContent=model?model.provenance:'Select labelled images on the left to train a new classifier.';
    if(model){
-    for(const image of model.training_images){const li=node('li');li.append(node('strong',image.name),node('small','Draft r'+image.revision+' · '+image.width+' × '+image.height+' px · '+image.stroke_counts.reduce((a,b)=>a+b,0)+' strokes'));
+    for(const image of model.training_images){const li=node('li');li.append(node('strong',image.name),node('small','Draft r'+image.revision+' · '+image.width+' × '+image.height+' px · '+image.stroke_counts.reduce((a,b)=>a+b,0)+' strokes'));if(state().config.removed_images?.some(i=>i.id===image.image_id))li.append(node('small','Removed from active study; saved training input retained'));
      const current=state().config.image_status?.[image.image_id]?.training;if(current&&image.stroke_signature&&current.stroke_signature!==image.stroke_signature)li.append(node('small','Current strokes/classes have changed since training'));
      trained.append(li);
     }
     if(!model.training_images.length)trained.append(node('li','Imported/saved classifier: its original training set is not verified. The associated image is not proof of the training inputs.'));
-    for(const image of state().config.studies){const predictions=state().config.image_status?.[image.id]?.predictions||[],matched=predictions.filter(p=>key(p.model_ref)===key(model.ref));if(matched.length){const li=node('li',image.name);li.append(node('small',matched.length+' saved result'+(matched.length===1?'':'s')));applied.append(li)}}
+    for(const image of [...state().config.studies,...state().config.removed_images||[]]){const predictions=state().config.image_status?.[image.id]?.predictions||[],matched=predictions.filter(p=>key(p.model_ref)===key(model.ref));if(matched.length){const li=node('li',image.name);li.append(node('small',matched.length+' saved result'+(matched.length===1?'':'s')+(image.removed_from_study_at?' · removed image':'')));applied.append(li)}}
     if(!applied.children.length)applied.append(node('li','No saved predictions yet.'));
    }
    $('classifier-export').disabled=!model;
@@ -105,7 +106,8 @@
   function render(force=false){
    const c=context();$('classifiers-open').disabled=!c.image;
    const a=c.image?effective(c.image,c.config.assignments||{}):null,status=c.config.image_status?.[c.sid];
-   $('assigned-classifier').textContent=a?modelName(a.ref)+' · '+(a.level==='image'?'IMAGE OVERRIDE':'from '+a.level)+(status?.prediction_needed?' · prediction needed':''):'No assigned classifier';
+   $('assigned-classifier').textContent=a?predictionContext(c.image,a.ref)+' · '+(a.level==='image'?'IMAGE OVERRIDE':'from '+a.level)+(status?.prediction_needed?' · prediction needed':''):'No assigned classifier';
+   $('predict-assigned').title=a?predictionContext(c.image,a.ref):'Assign a classifier in Study & classifiers first.';
    $('predict-assigned').disabled=!a||Boolean(c.detail?.editing_in_fiji);
    if(!dialog.open)return;
    const job=c.config.jobs.find(j=>j.id===pendingJob),busy=job&&['queued','running'].includes(job.state);$('classifier-busy').hidden=!busy;$('classifier-busy-label').textContent=busy?job.stage:'';
@@ -127,6 +129,6 @@
   });
   $('predict-assigned').onclick=guard(async()=>{const image=context().image;if(image)await predictImages([image])});
   $('classifier-export').onclick=guard(async()=>{const model=currentModel();if(!model)return;const r=await fetch('/api/segmentation/checkpoint?'+new URLSearchParams({study:model.ref.image,version:model.ref.version}));if(!r.ok)throw new Error((await r.json()).error);SegmentationViewer.download((model.family.name+'_'+model.label).replace(/[^\w.-]/g,'_')+'.zip',await r.blob())});
-  return{render,open,name:modelName};
+  return{render,open,name:modelName,predictionContext};
  }};
 })();

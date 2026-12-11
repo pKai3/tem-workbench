@@ -150,10 +150,25 @@ class Store:
 
     def study(self, study_id): return read_json(self.folder(study_id) / 'study.json')
 
+    def active_study(self, study_id):
+        image = self.study(study_id)
+        if image.get('removed_from_study_at'):
+            raise ValueError('Restore this image from Removed images before editing or running it.')
+        return image
+
+    def set_removed(self, study_id, removed):
+        """Hide/restore membership without deleting pixels, drafts or model checkpoints."""
+        with self.lock:
+            image = self.study(study_id)
+            if removed: image.setdefault('removed_from_study_at', time.time())
+            else: image.pop('removed_from_study_at', None)
+            atomic_json(self.folder(study_id) / 'study.json', image)
+            return image
+
     def organize(self, study_id, value):
         """Label image groups while retaining independent pixels, strokes and results."""
         with self.lock:
-            study = self.study(study_id)
+            study = self.active_study(study_id)
             for key in ('study_group', 'sample', 'condition', 'field_label'):
                 if key in value:
                     if not isinstance(value[key], str) or len(value[key]) > 150:
@@ -200,7 +215,7 @@ class Store:
             old = self.draft(sid)
             if value.get('revision') != old['revision']:
                 raise ValueError('Annotations changed in another editor. Reload this study before saving.')
-            s = self.study(sid)
+            s = self.active_study(sid)
             result = {**annotations(value, s['width'], s['height']), 'settings': settings(value.get('settings')),
                       'revision': old['revision'] + 1, 'saved_at': time.time()}
             parent = value.get('parent_version', old.get('parent_version'))

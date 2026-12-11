@@ -101,7 +101,9 @@ class Segmentation:
                     'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
-            return {'runtime': self.configuration(), 'studies': images,
+            return {'runtime': self.configuration(), 'image_removal': True,
+                    'studies': [s for s in images if not s.get('removed_from_study_at')],
+                    'removed_images': [s for s in images if s.get('removed_from_study_at')],
                     'classifiers': self.classifiers.catalog(),
                     'assignments': copy.deepcopy(self.store.index.get('classifier_assignments', {})),
                     'image_status': image_status,
@@ -119,6 +121,15 @@ class Segmentation:
     def save_draft(self, sid, body):
         if self.detail(sid)['editing_in_fiji']: raise ValueError('Return from Fiji before editing strokes in Workbench.')
         return self.store.save_draft(sid, body)
+
+    def remove_image(self, sid):
+        with self.lock:
+            for job in self.jobs.values():
+                involved = (job['study'] == sid or job.get('model_ref', {}).get('image') == sid
+                            or any(i['image_id'] == sid for i in job.get('training_images', [])))
+                if involved and job['state'] in ('queued', 'running', 'editing'):
+                    raise ValueError('Finish or cancel Fiji jobs using this image before removing it.')
+            return self.store.set_removed(sid, True)
 
     def images(self, body):
         from tem_workbench.storage.folder_paths import source_roots
@@ -173,6 +184,8 @@ class Segmentation:
             if (source.get('path') == str(target_path) and source.get('roi') == roi
                 and source.get('preparation', {}).get('sha256') == prepared['inspection']['sha256']
                 and all(image.get(k, '') == body.get(k, '') for k in ('study_group', 'sample', 'condition'))):
+                if image.get('removed_from_study_at'):
+                    raise ValueError('This image was removed from the study. Restore it from Removed images.')
                 return {'image': image, 'existing': True}
         return {'image': self.create(body), 'existing': False}
 
@@ -291,7 +304,7 @@ class Segmentation:
             if self.closing: raise ValueError('Workbench is shutting down.')
             if action == 'gui' and any(j['action'] == 'gui' and j['state'] in ('queued', 'running', 'editing') for j in self.jobs.values()):
                 raise ValueError('Only one managed Fiji editor can be open at a time.')
-            study = self.store.study(sid)
+            study = self.store.active_study(sid)
             draft = self.store.draft(sid)
             if action not in ('decode', 'gui') and self.detail(sid)['editing_in_fiji']:
                 raise ValueError('Save and return from Fiji before queuing an experiment.')
@@ -316,7 +329,7 @@ class Segmentation:
                 if not isinstance(selected, list) or not selected or len(selected) > 100 or len(set(selected)) != len(selected):
                     raise ValueError('Select 1–100 distinct training images.')
                 for image_id in selected:
-                    image = self.store.study(image_id)
+                    image = self.store.active_study(image_id)
                     data = copy.deepcopy(self.store.draft(image_id))
                     if group_path(image)[:2] != group_path(study)[:2]:
                         raise ValueError('Training images must belong to the same study.')
@@ -515,6 +528,8 @@ class Segmentation:
             return self.configuration()
         if action == 'configure': return self.configure(body)
         if action == 'organize': return self.store.organize(sid, body)
+        if action == 'remove-image': return self.remove_image(sid)
+        if action == 'restore-image': return self.store.set_removed(sid, False)
         if action == 'assign': return self.classifiers.assign(sid, body['level'], body.get('model_ref'))
         if action == 'images': return self.images(body)
         if action == 'folder-plan': return self.folder_plan(body)

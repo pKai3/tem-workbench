@@ -1,4 +1,10 @@
 const assert=require('node:assert/strict');
+const {sampleNames}=require('../web/segmentation-grouping.js');
+const groupingImages=[{source:{project_id:'one'},study_group:'Study',sample:'A'}, {source:{source_id:'one'},study_group:'Study',sample:'B'}, {source:{project_id:'one'},study_group:'Study',sample:'A'}, {source:{project_id:'two'},study_group:'Study',sample:'Other project'}, {source:{project_id:'one'},study_group:'Elsewhere',sample:'Other study'}];
+assert.deepEqual(sampleNames(groupingImages,'one','Study'),['A','B']);
+assert.deepEqual(sampleNames(groupingImages,'two','Study'),['Other project']);
+assert.deepEqual(sampleNames(groupingImages,'one','New study'),[]);
+assert.deepEqual(sampleNames([{source:{},sample:'Existing'}],'',''),['Existing']);
 const {segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,applyTrainingPreset,jobPresentation,phaseOverlay}=require('../web/segmentation.js');
 const {area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView}=require('../web/segmentation-viewer.js');
 assert.equal(segmentDistance([5,3],[0,0],[10,0]),3);
