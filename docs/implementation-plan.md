@@ -2,6 +2,12 @@
 
 Last updated: 12 December 2026
 
+## TEM restart warning — corrected 12 December 2026
+
+The current engine omitted its parallel-grid capability and worker limits from the configuration response, so TEM showed the restart warning even after a successful restart and disabled its worker selector. Restored those three fields using the existing runtime worker defaults/limits; analysis behaviour is unchanged. Both regression checks pass, exercising the real configuration response against the frontend's complete restart condition, including an older response with a missing capability. The running app needs restarting to load the corrected response; it was not stopped during this investigation.
+
+Read-only segmentation audit: All projects / All studies combines five Guofang images in Ti Beta Phrase Fraction (Advanced) and six in Basic Test (Basic). Repeated names refer to separate study entries using common source images; no duplicate source entries were found within either study. No study, annotation or result data was changed.
+
 ## Fiji segmentation workspace — approved and implemented locally 11 December 2026
 
 Implementation: `5532945` on `codex/fiji-segmentation`, integrated into the primary GitHub checkout on 11 December 2026 after preserving the existing Figures/AZtec work in `be637f9`. The installed Dock launcher points to this checkout. No packaged release was published.
