@@ -5,7 +5,7 @@
  function outputCards(config,workflow,images){
   const byId=new Map(images.map(i=>[i.id,i])),cards=new Map();
   const familyFor=ref=>config.classifiers.find(f=>f.versions.some(v=>key(v.ref)===key(ref)));
-  function add(image,family,ref){
+  function add(image,family,ref,plannedInputs=[]){
    if(!image)return;
    const id=image.id+'/'+(family?.id||key(ref));if(cards.has(id))return;
    const model=family?.versions.find(v=>key(v.ref)===key(ref));
@@ -13,13 +13,13 @@
    const result=predictions.filter(p=>key(p.model_ref)===key(ref)).at(-1)||null;
    const inputs=model?.training_images?.map(i=>i.image_id)||[];
    const progress=config.jobs?.find(j=>j.study===image.id&&key(j.model_ref)===key(ref)&&['queued','running'].includes(j.state));
-   cards.set(id,{id,image,family,model,ref,result,predictions,progress:progress?progress.state:null,
+   cards.set(id,{id,image,family,model,ref,result,predictions,plannedInputs,progress:progress?progress.state:null,
     self_applied:result?result.self_applied:inputs.length?inputs.includes(image.id):undefined});
   }
   if(workflow?.mode==='basic'){
    for(const row of workflow.classifier_rows||[]){
     const family=config.classifiers.find(f=>f.id===row.classifier_id),ref=family?.versions.at(-1)?.ref;
-    for(const id of row.apply_images||[])add(byId.get(id),family||{id:row.id,name:row.name,versions:[]},ref);
+    for(const id of row.apply_images||[])add(byId.get(id),family||{id:row.id,name:row.name,versions:[]},ref,row.training_images||[]);
    }
   }else for(const image of images){
    const status=config.image_status?.[image.id]||{},assigned=status.assignment?.ref;
@@ -29,7 +29,20 @@
   return [...cards.values()];
  }
  function includedCards(cards,includeSelf){return cards.filter(c=>includeSelf||c.self_applied!==true)}
- if(typeof module==='object')module.exports={outputCards,includedCards};
+ function outputGroups(cards){
+  const groups=new Map();
+  for(const card of cards){
+   const id=key(card.ref)||'untrained/'+card.family?.id;
+   if(!groups.has(id)){
+    const model=card.family?.versions?.find(v=>key(v.ref)===key(card.ref));
+    const inputs=card.result?.training_image_ids?.length?card.result.training_image_ids:model?.training_images?.map(i=>i.image_id)||[];
+    groups.set(id,{id,family:card.family,model,ref:card.ref,trainingIds:inputs.length?inputs:model?.legacy_image?[model.legacy_image]:card.ref?[]:card.plannedInputs||[],cards:[]});
+   }
+   groups.get(id).cards.push(card);
+  }
+  return [...groups.values()];
+ }
+ if(typeof module==='object')module.exports={outputCards,includedCards,outputGroups};
  if(typeof document==='undefined')return;
  window.SegmentationOutput={mount({host,context,api,fail,getCut,setCut}){
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
@@ -38,7 +51,7 @@
   const preferences=new Map(),historical=new Map();
   const toolbar=node('div',undefined,'seg-row'),filter=node('label',undefined,'seg-check'),check=node('input');check.type='checkbox';check.checked=true;filter.append(check,node('span','Include self-applied results'));
   const counts=node('span',undefined,'seg-output-counts'),exportButton=node('button','Export area data'),csvButton=node('button','CSV');toolbar.append(node('strong','Application outputs'),filter,counts,exportButton,csvButton);
-  const empty=node('p',undefined,'seg-output-empty'),grid=node('div',undefined,'seg-output-grid'),summary=node('details',undefined,'seg-output-summary');summary.open=true;
+  const empty=node('p',undefined,'seg-output-empty'),grid=node('div',undefined,'seg-output-groups'),summary=node('details',undefined,'seg-output-summary');summary.open=true;
   const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');chart.setAttribute('role','img');
   const table=node('table'),thead=node('thead'),tbody=node('tbody'),head=node('tr');['Image','Classifier','Phase','Cutoff','Area','Training relationship'].forEach(t=>head.append(node('th',t)));thead.append(head);table.append(thead,tbody);
   const note=node('p',undefined,'hint');summary.append(node('summary','Area fractions and cutoff curves'),note,chart,table);host.append(toolbar,empty,grid,summary);
@@ -88,16 +101,30 @@
    const shown=includedCards(all,includeSelf),self=all.filter(c=>c.self_applied===true).length;counts.textContent=shown.length+' shown · '+self+' self-applied'+(!includeSelf?' excluded':' included');
    empty.hidden=shown.length>0;empty.textContent=all.length?'All selected application results are self-applied. Enable “Include self-applied results” to review them.':'Choose application targets in Prepare, then apply the trained classifiers.';
    observer=new IntersectionObserver(entries=>{for(const entry of entries){const r=records.find(r=>r.element===entry.target);if(!r)continue;r.visible=entry.isIntersecting;if(r.visible)load(r);else if(r.loaded||r.loading)release(r)}},{root:host.closest('.seg-main'),rootMargin:'160px'});
-   for(const card of shown){
+   for(const group of outputGroups(all)){
+    const section=node('section',undefined,'seg-output-group'),heading=node('div',undefined,'seg-output-group-heading'),columns=node('div',undefined,'seg-output-group-columns'),training=node('div',undefined,'seg-output-training'),targets=node('div',undefined,'seg-output-targets'),cards=node('div',undefined,'seg-output-grid');
+    const latest=group.family?.versions.at(-1),older=group.model&&key(group.ref)!==key(latest?.ref),label=(group.family?.name||'Unknown classifier')+(group.model?' · v'+group.model.number:' · untrained');
+    section.setAttribute('aria-label',label+' application group');heading.append(node('h3',label));
+    if(group.model)heading.append(node('span',older?'Older · latest v'+latest.number:'Latest',older?'seg-model-warning':'hint'));
+    training.append(node('h4',group.ref?'Trained on':'Training images'));
+    const inputs=node('div',undefined,'seg-output-inputs');
+    for(const id of group.trainingIds){const image=c.config.studies.find(i=>i.id===id);if(image){const chip=node('span',image.name,'seg-output-input');chip.tabIndex=0;SegmentationImagePreview.attach(chip,image);inputs.append(chip)}else inputs.append(node('span','Unavailable training image','hint'))}
+    if(!group.trainingIds.length)inputs.append(node('span','Training inputs unavailable','hint'));training.append(inputs);
+    const visible=includedCards(group.cards,includeSelf),excluded=group.cards.length-visible.length;
+    targets.append(node('h4','Applied to · '+group.cards.length+' image'+(group.cards.length===1?'':'s')+(excluded?' · '+excluded+' self-applied excluded':'')),cards);
+    if(!visible.length)cards.append(node('p','Self-applied results are hidden.','hint'));
+    columns.append(training,targets);section.append(heading,columns);grid.append(section);
+   for(const card of visible){
     const element=node('article',undefined,'seg-output-card'),header=node('header'),title=node('h3',card.image.name),view=node('div',undefined,'seg-output-view');header.append(title);
     if(card.self_applied===true){const badge=node('span','S','seg-self-badge');badge.tabIndex=0;badge.title='Self-applied: this image helped train this saved classifier.';header.append(badge)}
-    const model=card.family?.versions.find(v=>key(v.ref)===key(card.ref)),modelLabel=(card.family?.name||'Unknown classifier')+(model?' · v'+model.number:' · untrained');header.append(node('span',modelLabel,'seg-output-model'));element.append(header);
+    const model=card.family?.versions.find(v=>key(v.ref)===key(card.ref)),modelLabel=(card.family?.name||'Unknown classifier')+(model?' · v'+model.number:' · untrained');element.append(header);
     const r={card,modelLabel,element,view,loadId:0,visible:false,loaded:false,loading:false,viewer:null};records.push(r);
     if(c.workflow?.mode!=='basic'&&card.predictions.length){const version=node('select');version.setAttribute('aria-label',card.image.name+' output version');const current=node('option','Current / assigned classifier');current.value='';version.append(current);for(const p of card.predictions.slice().reverse()){const m=card.family?.versions.find(v=>key(v.ref)===key(p.model_ref)),o=node('option',(m?'v'+m.number+' · ':'')+p.label);o.value=p.version;version.append(o)}version.value=historical.get(card.id)||'';version.onchange=()=>{historical.set(card.id,version.value);signature='';render()};element.append(version);if(model&&key(model.ref)!==key(card.family.versions.at(-1)?.ref))element.append(node('p','Older classifier · latest is v'+card.family.versions.at(-1).number,'seg-model-warning'))}
     if(card.result){
-     const label=node('label','Phase','seg-output-phase'),select=node('select'),p=preference(r);if(!card.result.classes.includes(p.phase))p.phase=card.result.classes[0];for(const name of card.result.classes){const o=node('option',name);o.value=name;select.append(o)}select.value=p.phase;select.setAttribute('aria-label',card.image.name+' phase');select.onchange=()=>{p.phase=select.value;release(r);load(r);updateSummary()};label.append(select);element.append(label);view.textContent='Scroll here to review this result.';
+     const label=node('label','Phase','seg-output-phase'),select=node('select'),p=preference(r);if(!card.result.classes.includes(p.phase))p.phase=card.result.classes[0];for(const name of card.result.classes){const o=node('option',name);o.value=name;select.append(o)}select.value=p.phase;select.setAttribute('aria-label',card.image.name+' phase');select.onchange=()=>{p.phase=select.value;release(r);load(r);updateSummary()};label.append(select);header.append(label);view.textContent='Scroll here to review this result.';
     }else{const image=node('img');image.src='/api/segmentation/image?study='+encodeURIComponent(card.image.id);image.alt=card.image.name;image.className='seg-output-image';image.loading='lazy';view.append(node('p',card.progress==='running'?'Applying classifier…':card.progress==='queued'?'Application queued…':model?'Needs applying · no result from this classifier version.':'Needs training · no classifier yet.'),image)}
-    element.append(view);grid.append(element);observer.observe(element);
+    element.append(view);cards.append(element);observer.observe(element);
+   }
    }
    updateSummary();summaries(records.slice(),epoch).catch(fail);
   }

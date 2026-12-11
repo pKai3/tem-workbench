@@ -55,21 +55,21 @@
   const sameImage=data.same_image??true,letters=['A','B','C','D'],colors=['#65b9ff','#ffb775','#bda0ff','#73dbb1'];
   const rawCache=new Map();
   const versions=await Promise.all(entries.map(async v=>{if(!rawCache.has(v.study.id))rawCache.set(v.study.id,pixels(v.raw));return{...v,...await pixels(v.score),raw:await rawCache.get(v.study.id)}}));
-  if(!isCurrent())return null;root.replaceChildren();root.className='seg-viewer';
+  if(!isCurrent())return null;root.replaceChildren();root.className='seg-viewer'+(options.single?' seg-output-viewer':'');
   const cuts=versions.map((_,i)=>data.selection?.cutoffs?.[i]??70);
   const views=versions.map((v,i)=>({cx:v.study.width/2,cy:v.study.height/2,scale:0,...(data.selection?.views?.[i]||data.selection?.view)}));
-  let opacity=data.selection?.opacity??.55,mode='overlay',linked=false,blink=false,peek=false,raf=0,computeFrame=0,destroyed=false;
+  let opacity=data.selection?.opacity??.55,mode=data.selection?.display||'overlay',linked=false,blink=false,peek=false,raf=0,computeFrame=0,destroyed=false;
   const fields=[],ranges=[],captions=[],canvases=[],buffers=[],observers=[],zoomPickers=[];
   const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
   function button(text,action){const b=node('button',text);b.type='button';b.onclick=action;return b}
-  const controls=node('div');controls.className='seg-row seg-comparison-tools';root.append(controls);
+  const controls=node('div');controls.className='seg-row seg-comparison-tools';if(!options.single)root.append(controls);
   const navigationLabel=node('label','Navigation'),navigation=node('select');navigation.setAttribute('aria-label','Comparison navigation');
   for(const mode of ['trackpad','mouse']){const o=node('option',mode==='mouse'?'Mouse':'Trackpad');o.value=mode;navigation.append(o)}
   navigation.value=getNavigation(data.selection?.navigation||'trackpad');navigation.onchange=()=>setNavigation(navigation.value);
   const navigationChanged=e=>{navigation.value=e.detail};window.addEventListener('segmentation-navigation',navigationChanged);navigationLabel.append(navigation);
   const link=node('label');link.className='seg-check';const check=node('input');check.type='checkbox';check.onchange=()=>{linked=check.checked;if(linked)selectCut(0,cuts[0])};link.append(check,document.createTextNode('Link cutoffs'));
   const opacityLabel=node('label','Opacity'),op=node('input');op.type='range';op.min=0;op.max=100;op.step=5;op.value=opacity*100;op.oninput=()=>{opacity=Number(op.value)/100;compute()};opacityLabel.append(op);
-  const display=node('select');display.setAttribute('aria-label','Comparison display');for(const [value,text]of [['overlay','Overlay'],['mask','Mask'],['probability','Probability'],...(sameImage?[['difference','Changed from A']]:[])]){const o=node('option',text);o.value=value;display.append(o)}display.onchange=()=>{mode=display.value;compute()};
+  const display=node('select');display.setAttribute('aria-label','Comparison display');for(const [value,text]of [['overlay','Overlay'],['mask','Mask'],['probability','Probability'],...(sameImage?[['difference','Changed from A']]:[])]){const o=node('option',text);o.value=value;display.append(o)}display.value=mode;display.onchange=()=>{mode=display.value;compute()};
   const original=button('Hold original · Space',()=>{});original.title='Hold to hide the masks; release to restore them';original.setAttribute('aria-pressed','false');
   const showOriginal=value=>{peek=value;original.setAttribute('aria-pressed',String(value));schedule()};
   original.onpointerdown=e=>{if(e.button!==0)return;original.setPointerCapture(e.pointerId);showOriginal(true)};original.onpointerup=original.onpointercancel=original.onlostpointercapture=()=>showOriginal(false);
@@ -79,7 +79,7 @@
   document.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);window.addEventListener('blur',blur);
   controls.append(navigationLabel,display,opacityLabel,...(options.single?[]:[link]),original);if(!options.single)controls.append(node('span',sameImage?'Linked pan / zoom':'Independent pan / zoom'));
   function setView(index,changes){if(sameImage)views.forEach(v=>Object.assign(v,changes));else Object.assign(views[index],changes);schedule()}
-  function addZoomControls(host,index,label){const v=versions[index],picker=zoomControl(label,value=>setView(index,value==='fit'?{cx:v.study.width/2,cy:v.study.height/2,scale:0}:{scale:Number(value)/100}));zoomPickers[index]=picker;host.append(picker.label,button('Fit',()=>setView(index,{cx:v.study.width/2,cy:v.study.height/2,scale:0})),button('100%',()=>setView(index,{scale:1})),button('+',()=>zoom(index,1.5)),button('−',()=>zoom(index,1/1.5)))}
+  function addZoomControls(host,index,label){const v=versions[index],picker=zoomControl(label,value=>setView(index,value==='fit'?{cx:v.study.width/2,cy:v.study.height/2,scale:0}:{scale:Number(value)/100}));zoomPickers[index]=picker;host.append(picker.label);if(!options.single)host.append(button('Fit',()=>setView(index,{cx:v.study.width/2,cy:v.study.height/2,scale:0})),button('100%',()=>setView(index,{scale:1})),button('+',()=>zoom(index,1.5)),button('−',()=>zoom(index,1/1.5)))}
   if(sameImage){addZoomControls(controls,0,'Comparison zoom');const hold=button('Hold A',()=>{});hold.onpointerdown=e=>{hold.setPointerCapture(e.pointerId);blink=true;schedule()};hold.onpointerup=hold.onpointercancel=()=>{blink=false;schedule()};controls.append(hold)}
   const pair=node('div');pair.className='seg-view-pair';pair.style.setProperty('--comparison-count',versions.length);root.append(pair);
   versions.forEach((version,i)=>{
@@ -88,9 +88,17 @@
    header.append(title,model);if(version.self_applied){const badge=node('span','S');badge.className='seg-self-badge';badge.title='Self-applied: this image helped train this classifier.';header.append(badge)}if(choices[i]){choices[i].title='Choose the image and classifier for panel '+letters[i];header.append(choices[i])}col.append(header);if(version.model_warning){const warning=node('span',version.model_warning);warning.className='seg-model-warning';col.append(warning)}
    const cutoffRow=node('div');cutoffRow.className='seg-panel-mask';const cutoff=node('label','Cutoff (%)');cutoff.className='seg-panel-cutoff';const field=node('input');field.type='number';field.min=0;field.max=100;field.step=1;field.value=cuts[i];field.setAttribute('aria-label',letters[i]+' probability cutoff percent');field.oninput=()=>{if(field.value!=='')selectCut(i,Number(field.value))};fields.push(field);
    const range=node('input');range.type='range';range.min=0;range.max=100;range.step=1;range.value=cuts[i];range.setAttribute('aria-label',letters[i]+' cutoff slider');range.oninput=()=>selectCut(i,Number(range.value));ranges.push(range);cutoff.append(field,range);cutoffRow.append(cutoff,caption);col.append(cutoffRow);
-   if(!sameImage){const nav=node('div');nav.className='seg-row seg-panel-navigation';addZoomControls(nav,i,letters[i]+' zoom');col.append(nav)}
+   const nav=node('div');nav.className='seg-row seg-panel-navigation';
+   if(!sameImage){addZoomControls(nav,i,letters[i]+' zoom');if(!options.single)col.append(nav)}
    col.append(canvas);pair.append(col);captions.push(caption);canvases.push(canvas);buffers.push(node('canvas'));
-   const exports=node('div');exports.className='seg-row';exports.append(button('Mask TIFF',()=>exportMask(i,'tif')),button('Mask PNG',()=>exportMask(i,'png')),button('Overlay PNG',()=>exportMask(i,'overlay')));col.append(exports);
+   const exports=node('div');exports.className='seg-row';exports.append(button('Mask TIFF',()=>exportMask(i,'tif')),button('Mask PNG',()=>exportMask(i,'png')),button('Overlay PNG',()=>exportMask(i,'overlay')));
+   if(options.single){
+    const popup=node('div');popup.className='seg-output-options';popup.popover='auto';popup.setAttribute('aria-label',version.study.name+' view and export options');
+    const more=button('View & export',()=>{if(popup.matches(':popover-open'))popup.hidePopover();else{popup.showPopover();const rect=more.getBoundingClientRect(),box=popup.getBoundingClientRect();popup.style.left=Math.max(8,Math.min(rect.right-box.width,window.innerWidth-box.width-8))+'px';popup.style.top=Math.max(8,rect.top-box.height-6)+'px'}});
+    more.setAttribute('aria-expanded','false');popup.addEventListener('toggle',()=>more.setAttribute('aria-expanded',String(popup.matches(':popover-open'))));
+    original.textContent='Hold original';original.title='Hold to show the original image. Space also hides the mask.';
+    nav.append(original,more);popup.append(controls,exports);col.append(nav,popup);
+   }else col.append(exports);
   });
   const note=node('p','Areas cover each complete specimen crop at every zoom level. Probability cutoffs are model-score thresholds.'+(sameImage?' Changed from A: magenta = A only; cyan = this panel only.':''));note.className='hint';if(!options.single)root.append(note);
   const details=node('details'),summary=node('summary','Compare training settings'),table=node('table');details.append(summary,table);if(!options.single)root.append(details);
@@ -104,7 +112,7 @@
   function paint(index,target,displayMode=mode){const v=versions[index],w=v.study.width,h=v.study.height;target.width=w;target.height=h;const ctx=target.getContext('2d'),im=ctx.createImageData(w,h),out=im.data,scores=v.gray;
    for(let p=0;p<v.raw.gray.length;p++){const g=v.raw.gray[p],selected=scores[p]>=cuts[index];let r=g,green=g,b=g;if(displayMode==='mask')r=green=b=selected?255:0;else if(displayMode==='probability')r=green=b=Math.round(scores[p]*2.55);else if(displayMode==='difference'&&index>0&&sameImage){const aa=versions[0].gray[p]>=cuts[0],bb=selected;if(aa!==bb){r=aa?255:50;green=aa?70:220;b=aa?200:255}}else if(selected){r=Math.round(g*(1-opacity));green=Math.round(g*(1-opacity)+189*opacity);b=Math.round(g*(1-opacity)+140*opacity)}out[p*4]=r;out[p*4+1]=green;out[p*4+2]=b;out[p*4+3]=255}ctx.putImageData(im,0,0);
   }
-  function compute(){versions.forEach((v,i)=>{paint(i,buffers[i]);captions[i].textContent=area(v.hist,cuts[i]).toFixed(2)+'% area';captions[i].title='Selected fraction of the complete image at cutoff '+cuts[i]+'%'});renderCharts();schedule();options.onChange?.({cutoff:cuts[0],hist:versions[0].hist,selection:{cutoffs:cuts.slice(),views:views.map(v=>({...v})),opacity,navigation:navigation.value}})}
+  function compute(){versions.forEach((v,i)=>{paint(i,buffers[i]);captions[i].textContent=area(v.hist,cuts[i]).toFixed(2)+'% area';captions[i].title='Selected fraction of the complete image at cutoff '+cuts[i]+'%'});renderCharts();schedule();options.onChange?.({cutoff:cuts[0],hist:versions[0].hist,selection:{cutoffs:cuts.slice(),views:views.map(v=>({...v})),opacity,display:mode,navigation:navigation.value}})}
   function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
   function draw(){raf=0;canvases.forEach((canvas,i)=>{const v=versions[i],view=views[i],w=v.study.width,h=v.study.height,rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,cw=Math.round(rect.width*dpr),ch=Math.round(rect.height*dpr);if(!cw||!ch)return;if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}if(view.scale)Object.assign(view,constrainView(view,rect.width,rect.height,w,h));else{view.cx=w/2;view.cy=h/2}const scale=view.scale||Math.min(rect.width/w,rect.height/h),ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);if(zoomPickers[i])syncZoom(zoomPickers[i].select,scale,!view.scale,minimumZoom(rect.width,rect.height,w,h));ctx.translate(rect.width/2,rect.height/2);ctx.scale(scale,scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=scale<1;ctx.drawImage(peek?v.raw.image:buffers[blink&&sameImage?0:i],0,0)})}
   function zoom(i,factor,anchor){const canvas=canvases[i],v=versions[i],view=views[i],rect=canvas.getBoundingClientRect(),scale=view.scale||Math.min(rect.width/v.study.width,rect.height/v.study.height);setView(i,zoomAt({...view,scale},factor,anchor||[rect.width/2,rect.height/2],rect.width,rect.height,minimumZoom(rect.width,rect.height,v.study.width,v.study.height)))}
@@ -123,7 +131,7 @@
    });
   }
   function exportMask(i,kind){const v=versions[i],name=(v.study.name+'_'+v.label+'_'+data.channel+'_P'+cuts[i]).replace(/[^\w.-]/g,'_');if(kind==='tif'){const bytes=threshold(v.gray,cuts[i]);download(name+'.tif',new Blob([tiff(bytes,v.study.width,v.study.height,{...metadata(),calibration:v.study.calibration,selected_image:v.study.id,selected_version:v.id,cutoff_percent:cuts[i],selected_pixels:bytes.reduce((a,b)=>a+(b?1:0),0)})],{type:'image/tiff'}));return}const c=node('canvas');paint(i,c,kind==='overlay'?'overlay':'mask');c.toBlob(blob=>download(name+'_'+kind+'.png',blob),'image/png')}
-  compute();return{snapshot:()=>({...data,selection:{cutoffs:cuts,views,opacity,navigation:navigation.value}}),destroy:()=>{destroyed=true;document.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp);window.removeEventListener('blur',blur);window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
+  compute();return{snapshot:()=>({...data,selection:{cutoffs:cuts,views,opacity,display:mode,navigation:navigation.value}}),destroy:()=>{destroyed=true;document.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp);window.removeEventListener('blur',blur);window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
  }
  window.SegmentationViewer={mount,download,area,cutoffCurve,renderCutoffChart,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
 })();
