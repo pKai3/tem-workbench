@@ -2,6 +2,12 @@
 
 Last updated: 12 December 2026
 
+## Segmentation navigation and status layout — completed locally 12 December 2026
+
+Rapid project, study, sample, condition and image changes now supersede earlier loads before awaiting draft saves. Saves keep their original image identity; delayed details, decoded images and polling responses cannot restore an earlier selection. Unchanged selector options are retained during background refresh rather than rebuilt every two seconds. Startup distinguishes loading project settings and the selected image from connecting to the server, and restores the previous image only if the user has not already selected another one.
+
+The Fiji activity card constrains its grid and progress bar and wraps long status text. Output places the phase legend and navigation together above the image, removes the duplicate divider, and wraps at narrower widths. Validation: 84 JavaScript suites pass, including deferred-save/detail/decode/poll race checks. Browser verification uses isolated study data. The observed installed engine started in 1.03 seconds; warm Segmentation status returned in about 0.10 seconds. No Fiji process is started merely to connect. These frontend changes require a page reload, not an engine restart.
+
 ## Study organisation and portable archives — completed locally 12 December 2026
 
 Approved scope: remove All studies; distinguish project-scoped study identities; support genuinely following classifier assignments; combine image details/metadata with shared Figures controls; retain the classifier hierarchy and add a table; export/import complete studies with a destination-project choice, Imported tag and app-data storage.

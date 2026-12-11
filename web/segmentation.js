@@ -54,7 +54,7 @@
  if(typeof document==='undefined')return;
  const $=id=>document.getElementById(id),colors=['#ff7a8a','#f3c969','#91a7ff','#d694ed','#71c8ff','#e2e6ee'];
  let config=null,sid='',detail=null,draft=null,raw=null,selectedClass=0,selectedStrokeIds=new Set(),tool='draw',space=false,drag=null;
- let view={cx:0,cy:0,scale:1,fit:true},undo=[],redo=[],dirty=false,editGeneration=0,saving=null,saveTimer=0,loadGeneration=0,frame=0,viewer=null,lastJobs='',comparisonEpoch=0;
+ let view={cx:0,cy:0,scale:1,fit:true},undo=[],redo=[],dirty=false,editGeneration=0,saving=null,saveTimer=0,loadGeneration=0,pendingStudyId=null,refreshGeneration=0,frame=0,viewer=null,lastJobs='',comparisonEpoch=0;
  let resultEpoch=0,resultData=null,resultCanvas=null,resultFrame=0,maskPeeking=false,resultCuts={},resultPhases={};try{resultCuts=JSON.parse(localStorage.getItem('tem-segmentation-cutoffs')||'{}')||{}}catch{}
  let sourceImages=[],imageListEpoch=0,projectConfig=null,projectSettings=null,modelUI=null,imageImporter=null,comparisonUI=null;
  let lastRemovedImage='',removingImage=false,lastTrainingVersion='',lastResultVersion='',renameTarget=null,lastDeletedVersion=null,workspaceMode='train',pendingVersionAction=null,basicDialogAction='create';
@@ -73,7 +73,7 @@
  function clearError(){$('error').textContent=''}
  async function api(action,body={}){if(body.metadata_review&&!config.image_details)throw new Error('Restart Workbench to save image metadata and calibration.');if(body.model_ref?.follow_latest&&!config.following_classifiers)throw new Error('Restart Workbench to enable Follow latest assignments.');if(action==='run'&&['train','predict'].includes(body.action)&&!config.duplicate_run_guards)throw new Error('Restart Workbench after current Fiji jobs finish to enable duplicate-run protection.');const response=await fetch('/api/segmentation/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-TEM-Token':config.token},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value}
  const guarded=fn=>async event=>{try{clearError();await fn(event)}catch(e){fail(e)}};
- const editable=()=>Boolean(draft&&raw&&!detail.editing_in_fiji&&!detail.decoding);
+ const editable=()=>Boolean(pendingStudyId===null&&draft&&raw&&!detail.editing_in_fiji&&!detail.decoding);
  function saveStatus(text){$('save-status').textContent=text;$('save-status').dataset.dirty=String(dirty)}
  function changed(){dirty=true;editGeneration++;saveStatus('Saving…');modelUI?.render();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(fail),350)}
  async function flush(){
@@ -135,7 +135,11 @@
  for(const[key,preset]of Object.entries(trainingPresets)){const o=document.createElement('option');o.value=key;o.textContent=preset.label;$('training-preset').append(o)}$('training-preset').value='standard';
  $('training-preset').onchange=()=>{$('preset-description').textContent=trainingPresets[$('training-preset').value].description};$('training-preset').onchange();
  $('apply-preset').onclick=()=>{if(!editable())return;draft.settings=applyTrainingPreset(draft.settings,$('training-preset').value);fillSettings();changed()};
- function options(el,rows,value){el.replaceChildren(...rows.map(([id,label])=>{const o=document.createElement('option');o.value=id;o.textContent=label;return o}));if(rows.some(r=>r[0]===value))el.value=value}
+ function options(el,rows,value){
+  // Polling must not replace a native menu's options while it is being used.
+  if(el.options.length!==rows.length||rows.some(([id,label],i)=>el.options[i].value!==String(id)||el.options[i].textContent!==String(label)))el.replaceChildren(...rows.map(([id,label])=>{const o=document.createElement('option');o.value=id;o.textContent=label;return o}));
+  const selected=rows.some(r=>r[0]===value)?value:rows[0]?.[0]??'';if(el.value!==selected)el.value=selected;
+ }
  const sampleName=study=>study.sample||'Unassigned',conditionName=study=>study.condition??study.field_label??'';
  function selectedStudy(){try{const [project,name]=JSON.parse($('study-group').value);return{project,name}}catch{return null}}
  function studyName(){return selectedStudy()?.name||''}
@@ -151,7 +155,7 @@
   if(currentWorkflow()?.mode==='basic')$('sample').value=$('condition').value='';
   choices('sample','All samples',studies.map(sampleName));if($('sample').value)studies=studies.filter(study=>sampleName(study)===$('sample').value);
   choices('condition','All conditions',studies.map(conditionName));if($('condition').value)studies=studies.filter(study=>conditionName(study)===$('condition').value);
-  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(SegmentationModels.trainingBadge(config.image_status?.[study.id]?.training)?.prefix||'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],sid);
+  options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(SegmentationModels.trainingBadge(config.image_status?.[study.id]?.training)?.prefix||'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],pendingStudyId??sid);
   options($('source-image'),sourceImages.map(image=>[image.id,image.relative_path||image.name||image.path]),$('source-image').value);
   renderBasic();
   const removed=removedImages();$('removed-images-open').hidden=!removed.length;$('removed-images-open').textContent='Removed images ('+removed.length+')…';
@@ -183,26 +187,49 @@
   $('project-settings-open').onclick=()=>WorkbenchProjectTools.showSources($('seg-project-dialog'));
  }
  async function refresh(){
-  const response=await fetch('/api/segmentation/status');if(!response.ok)throw new Error('Cannot connect to Workbench');
-  config=await response.json();for(const w of config.study_workflows||[])resultCuts={...w.review_cutoffs,...resultCuts};populate();modelUI?.render();
-  const sig=JSON.stringify(config.jobs.map(j=>[j.id,j.state,j.stage,j.version,j.error]));
-  if(sig!==lastJobs){lastJobs=sig;renderJobs();if(sid){const d=await getDetail(sid);if(d.study.id!==sid)return;const updated=d.study.versions.length!==detail?.study.versions.length;const external=detail?.editing_in_fiji||detail?.decoding;detail=d;if((external||updated)&&!dirty&&!saving){draft=d.draft;if(external){undo=[];redo=[]}fillSettings();requestDraw()}if(updated){const oldResult=lastResultVersion;renderVersions();if(oldResult&&lastResultVersion!==oldResult&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output');else if(!oldResult&&lastResultVersion&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output')}controls()}}
+  const refreshId=++refreshGeneration,selectionGeneration=loadGeneration;
+  try{
+   const response=await fetch('/api/segmentation/status');if(!response.ok)throw new Error('Cannot connect to Workbench');
+   const status=await response.json();if(refreshId!==refreshGeneration)return;
+   config=status;for(const w of config.study_workflows||[])resultCuts={...w.review_cutoffs,...resultCuts};populate();modelUI?.render();
+   const sig=JSON.stringify(config.jobs.map(j=>[j.id,j.state,j.stage,j.version,j.error]));
+   if(sig===lastJobs)return;
+   renderJobs();if(pendingStudyId!==null)return;
+   if(sid){
+    const generation=loadGeneration,d=await getDetail(sid);
+    if(refreshId!==refreshGeneration||generation!==loadGeneration||pendingStudyId!==null||d.study.id!==sid)return;
+    const updated=d.study.versions.length!==detail?.study.versions.length,external=detail?.editing_in_fiji||detail?.decoding;detail=d;
+    if((external||updated)&&!dirty&&!saving){draft=d.draft;if(external){undo=[];redo=[]}fillSettings();requestDraw()}
+    if(updated){const oldResult=lastResultVersion;renderVersions();if(lastResultVersion&&lastResultVersion!==oldResult&&config.jobs.some(j=>j.study===sid&&j.version===lastResultVersion&&['train','predict'].includes(j.action)&&j.state==='complete'))setMode('output')}
+    controls();
+   }
+   lastJobs=sig;
+  }catch(error){if(refreshId===refreshGeneration&&selectionGeneration===loadGeneration)throw error}
  }
  async function getDetail(id){const r=await fetch('/api/segmentation/study?study='+encodeURIComponent(id));const d=await r.json();if(!r.ok)throw new Error(d.error);return d}
  async function loadStudy(id,preferredVersion){
-  await flush();const generation=++loadGeneration;sid=id;lastTrainingVersion='';lastResultVersion='';const target=config.studies.find(s=>s.id===id);
+  // Claim the selection before saving: a newer click must supersede this request
+  // even while both requests are waiting for the same draft to reach disk.
+  const generation=++loadGeneration;pendingStudyId=id;controls();
+  try{
+  await flush();if(generation!==loadGeneration)return false;
+  sid=id;lastTrainingVersion='';lastResultVersion='';const target=config.studies.find(s=>s.id===id);
   if(target){
    if($('project').value&&$('project').value!==imageProject(target))$('project').value=imageProject(target);
    populate();$('study-group').value=studyKey(imageProject(target),groupName(target));
    for(const [control,value]of[['sample',sampleName(target)],['condition',conditionName(target)]])if($(control).value&&$(control).value!==value)$(control).value='';
   }
   raw=null;draft=null;detail=null;selectedStrokeIds=new Set();drag=null;undo=[];redo=[];dirty=false;resetResult();options($('saved-version'),[]);options($('result-version'),[]);comparisonEpoch++;viewer?.destroy();viewer=null;$('comparison').replaceChildren();populate();controls();
-  if(!id){detail=null;$('classes').replaceChildren();renderVersions();$('study-info').textContent='';$('stroke-count').textContent='';saveStatus('Choose or import an image');requestDraw();return}
-  const data=await getDetail(id);if(generation!==loadGeneration)return;detail=data;draft=data.draft;selectedClass=0;
-  const image=new Image();image.src='/api/segmentation/image?study='+encodeURIComponent(id);await image.decode();if(generation!==loadGeneration)return;
+  if(!id){detail=null;$('classes').replaceChildren();renderVersions();$('study-info').textContent='';$('stroke-count').textContent='';saveStatus('Choose or import an image');requestDraw();return true}
+  saveStatus('Loading '+(target?.name||'image')+'…');$('study-info').textContent='';requestDraw();
+  const data=await getDetail(id);if(generation!==loadGeneration)return false;detail=data;draft=data.draft;selectedClass=0;
+  const image=new Image();image.src='/api/segmentation/image?study='+encodeURIComponent(id);await image.decode();if(generation!==loadGeneration)return false;
+  pendingStudyId=null;
   raw=image;fit();fillSettings();controls();renderVersions(preferredVersion);
   $('study-info').textContent=`${data.study.width} × ${data.study.height} px · ${data.study.calibration.pixel_width} ${data.study.calibration.unit}/px`;
-  saveStatus('Strokes saved');localStorage.setItem('tem-segmentation-study',sid);
+  saveStatus('Strokes saved');localStorage.setItem('tem-segmentation-study',sid);return true;
+  }catch(error){if(generation!==loadGeneration)return false;saveStatus(dirty?'Save failed — click to retry':'Image could not be loaded');throw error}
+  finally{if(generation===loadGeneration){pendingStudyId=null;controls()}}
  }
  function selectedResult(){return detail?.versions.find(v=>v.id===$('result-version').value)}
  function selectedVersion(){return detail?.versions.find(v=>v.id===$('saved-version').value)}
@@ -390,7 +417,7 @@
  $('version-action-save').onclick=()=>continueVersionAction(true);$('version-action-discard').onclick=()=>continueVersionAction(false);$('version-action-cancel').onclick=()=>{$('version-action-dialog').close();pendingVersionAction=null};
  $('version-action-dialog').addEventListener('cancel',e=>{if($('version-action-cancel').disabled)e.preventDefault();else pendingVersionAction=null});
  $('checkpoint').onclick=guarded(()=>run('checkpoint'));$('train').onclick=guarded(()=>modelUI.trainCurrent());$('open-fiji').onclick=guarded(()=>beginVersionAction('gui'));$('return-fiji').onclick=guarded(()=>api('return'));
- $('study').onchange=guarded(()=>loadStudy($('study').value));for(const id of ['project','study-group','sample','condition'])$(id).onchange=guarded(async()=>{populate();await loadStudy($('study').value||$('study').options[1]?.value||'');if(id==='project'||id==='study-group')await loadSourceImages()});
+ $('study').onchange=guarded(()=>loadStudy($('study').value));for(const id of ['project','study-group','sample','condition'])$(id).onchange=guarded(async()=>{populate();const loaded=await loadStudy($('study').value||$('study').options[1]?.value||'');if(loaded&&(id==='project'||id==='study-group'))await loadSourceImages()});
  function setMode(mode){workspaceMode=mode;canvas.setAttribute('aria-label',mode==='train'?'Training image. Hold Space to pan. Shift-click selects multiple strokes. Delete removes selected strokes.':'Output image. Hold Space to show the original; release to restore the mask.');setMaskPeek(false);document.body.dataset.segmentationMode=mode;$('editor').hidden=mode==='compare';$('comparison-panel').hidden=mode!=='compare';for(const [id,value]of[['tab-edit','train'],['tab-output','output'],['tab-compare','compare']])$(id).setAttribute('aria-pressed',String(mode===value));drag=null;space=false;renderBasic();requestDraw();if(mode==='compare')loadComparison().catch(fail)}
  $('tab-edit').onclick=()=>setMode('train');$('tab-output').onclick=()=>setMode('output');$('tab-compare').onclick=()=>setMode('compare');
  async function loadComparison(){
@@ -464,5 +491,5 @@
  imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=studyName();$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
  comparisonUI=SegmentationCompare.mount({context:()=>({config,sid,detail,basic:currentWorkflow()?.mode==='basic'}),api,name:ref=>modelUI.name(ref),onChange:()=>loadComparison().catch(fail)});
- (async()=>{try{await refresh();await initialiseProjects();requireFiji();const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}setInterval(()=>refresh().catch(fail),2000)}catch(e){fail(e)}})();
+ (async()=>{try{await refresh();if(!loadGeneration)saveStatus('Loading project settings…');await initialiseProjects();requireFiji();if(!loadGeneration){const last=localStorage.getItem('tem-segmentation-study');if(config.studies.length)await loadStudy(config.studies.some(s=>s.id===last)?last:config.studies[0].id);else {saveStatus('Choose or import an image');controls()}}setInterval(()=>refresh().catch(fail),2000)}catch(e){if(!loadGeneration)saveStatus('Connection failed — reload to retry');fail(e)}})();
 })();
