@@ -36,7 +36,7 @@
  }
  const label=target=>target instanceof Element?target.closest('[data-preview-image]'):null;
  document.addEventListener('pointerover',event=>{const target=label(event.target);if(target&&event.pointerType!=='touch')show(target)});
- document.addEventListener('pointerout',event=>{const target=label(event.target);if(target&&target===anchor&&!target.contains(event.relatedTarget)&&document.activeElement!==target)hide()});
+ document.addEventListener('pointerout',event=>{const target=label(event.target);if(target&&target===anchor&&!target.contains(event.relatedTarget)&&!target.contains(document.activeElement))hide()});
  document.addEventListener('focusin',event=>{const target=label(event.target);if(target)show(target,0)});
  document.addEventListener('focusout',event=>{if(label(event.target)===anchor)hide()});
  document.addEventListener('pointerdown',hide,true);document.addEventListener('click',hide,true);

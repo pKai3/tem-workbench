@@ -59,7 +59,15 @@
    const c=context();picker={row:structuredClone(row),field,project:c.workflow.project,name:c.workflow.name,selected:new Set(row[field])};
    $('basic-images-title').textContent=field==='training_images'?'Choose training images':'Choose images to apply to';$('basic-images-help').textContent=field==='training_images'?'Mark examples on each selected image. All selected images must use the same classes; training uses the first image’s settings.':'Only checked images receive this classifier. Existing matching results are reused.';
    $('basic-images-error').textContent='';const list=$('basic-images-list');list.replaceChildren();
-   for(const image of c.images){const label=node('label',undefined,'seg-basic-image-choice'),check=node('input');check.type='checkbox';check.value=image.id;check.checked=picker.selected.has(image.id);check.onchange=()=>{if(check.checked)picker.selected.add(image.id);else picker.selected.delete(image.id)};const info=node('span',image.name);const count=c.config.image_status?.[image.id]?.training?.strokes||0;info.append(node('small',count+' strokes · '+image.width+' × '+image.height+' px'));label.append(check,info);list.append(label)}
+   for(const image of c.images){
+    const label=node('label',image.name,'seg-basic-image-choice'),check=node('input');
+    check.type='checkbox';check.value=image.id;check.checked=picker.selected.has(image.id);
+    check.onchange=()=>{if(check.checked)picker.selected.add(image.id);else picker.selected.delete(image.id)};
+    SegmentationImagePreview.attach(label,image);label.prepend(check);
+    const count=c.config.image_status?.[image.id]?.training?.strokes||0;
+    label.querySelector('.seg-image-label-text').append(node('small',count+' strokes · '+image.width+' × '+image.height+' px'));
+    list.append(label);
+   }
    $('basic-images-other').hidden=field==='training_images';$('basic-images-dialog').showModal();
   }
   $('basic-images-none').onclick=()=>{picker.selected.clear();for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=false};
