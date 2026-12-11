@@ -2,9 +2,13 @@
 
 Last updated: 11 December 2026
 
-## Fiji segmentation workspace — design approved 11 December 2026; implementation pending
+## Fiji segmentation workspace — approved and implemented locally 11 December 2026
 
-The user approved a reusable Segmentation workspace within TEM Workbench that controls the installed Fiji/Weka environment to manage editable training sessions and compare model experiments. This records the agreed design; the integration is not implemented, and existing task ordering is unchanged.
+Implementation: `5532945` on `codex/fiji-segmentation`, integrated into the primary GitHub checkout on 11 December 2026 after preserving the existing Figures/AZtec work in `be637f9`. The installed Dock launcher points to this checkout. No packaged release was published.
+
+Integration verification: all 83 JavaScript suites pass. The combined Python suite ran 831 tests with 14 skips; three sandbox-blocked checks passed when rerun with access to the application's export staging directory and process list. The primary checkout detects Fiji and resolves all four saved fields and their probability maps, including the latest 20-stroke Ti–3Fe 2k draft. The standalone development server was stopped; the normal checkout now indexes the existing study folders without copying or replacing training data. Native launcher automation timed out, so launch through the Dock app was not independently verified during this integration.
+
+The user approved a reusable Segmentation workspace within TEM Workbench that controls the installed Fiji/Weka environment to manage editable training sessions and compare model experiments. Implementation was explicitly requested on 11 December. The user then expanded the design: Workbench is the primary stroke editor, with smooth pan/zoom, class selection, undo/redo and autosave. Open in Fiji remains available, with bidirectional stroke transfer. The local implementation is complete. The three 6k baselines and the open Ti–3Fe 2k native session are imported, with separate training and probability maps per acquisition.
 
 ### First-version scope
 
@@ -17,6 +21,16 @@ The user approved a reusable Segmentation workspace within TEM Workbench that co
 - **Compare:** synchronized original/overlay views with smooth pan and zoom, A/B switching, a changed-pixel view, and linked or independent probability cutoffs. Show selected area against cutoff, retain zero Y baselines, and distinguish whole-field area from any explicitly selected measurement ROI. Keep measurement values independent of the current zoomed viewport.
 - **Export:** calibrated full-resolution TIFF masks, PNG masks/overlays, settings and provenance, and a self-contained HTML comparison for colleagues. Reuse the existing reviewer work, including dark charts and the simple colleague workflow without human-assessment controls. Preserve float probabilities as the canonical results and verify that preview encoding and exported thresholds agree.
 
+### Delivered behaviour and verification
+
+The primary editor provides source-coordinate freehand strokes, class controls, width, undo/redo, disk autosave and smooth pan/zoom. Saved **Trackpad / Mouse** navigation modes reverse scroll and Shift-scroll between pan and zoom; pinch always zooms. Both editor and comparison retain a selectable **Zoom** dropdown with Fit and percentage presets, including in portable HTML. It preserves imported ImageJ ROI encodings, displays imported filled regions, and samples newly drawn lines densely enough for Weka. Optional **Open in Fiji** / **Save and return** uses a managed native editor with recovery snapshots. Immutable checkpoints retain ROI archives, model provenance and available classifiers; full training always recalculates features from source pixels.
+
+The comparison workspace provides aligned A/B views, changed pixels, linked/independent cutoffs, changed-setting summaries, zero-baseline dark curves, full-resolution calibrated masks and self-contained HTML. **Sample → Field / magnification** groups acquisitions while keeping their strokes, models, calibration and probabilities separate. Missing Fiji or Weka opens an installation prompt linking the official download and plugin documentation; users can retry detection or select an installed executable, and continue reviewing saved results.
+
+Validation: the complete Python regression run passed **826 checks** (16 platform/environment skips), and all **83 JavaScript suites** passed. The expanded focused segmentation suite passes **19 checks**, including the subsequent field-isolation and installation-detection cases. Native macOS/Fiji tests restored **31 / 21 / 21** strokes with exact point/class round trips; a native-editor handoff saved and returned strokes plus a classifier; owned-process cancellation succeeded. A complete 2560×1920 retrain/prediction took about **77 seconds** with 8 GB/two threads and reproduced the original Ti–3Fe beta probabilities **pixel for pixel**. Browser-exported TIFF pixels and calibration matched the float source, and the portable HTML's masks matched at all 101 integer cutoffs. Browser checks cover drawing, undo/redo, autosave/reload, sample switching while the editor is hidden, comparison controls/charts, setup prompting and detection recovery. Native Windows Fiji execution remains unverified. No version bump, release or architecture refresh.
+
+The current titanium studies live in the thesis output workspace under `outputs/beta_phase_segmentation_2026-12-10/workbench`; originals remain unchanged. The native Ti–3Fe 2k capture preserved all **16 strokes** (8 Beta, 3 Bright Alpha, 5 Dark Alpha), its classifier, settings and ARFF; inference added full float probabilities. Its 2560×1914 pixels exactly match the source crop. The imported copy uses the SEM scale bar (10 µm / 428 px), replacing TIFF print-DPI metadata; the native session and raw capture remain unchanged. Browser checks confirm 2k/6k switching restores 16/31 strokes, zoom presets work in both views, ordinary scroll follows the selected mode and the mode survives reload. Shared navigation checks cover Shift reversal, pinch override and pointer anchoring at zoom limits; all 83 JavaScript suites pass after this update. See [usage and storage details](segmentation.md).
+
 ### Implementation sequence within this feature
 
 1. Session import, bridge, complete checkpoint save and editable restore. Establish a reliable round trip before adding parameter experiments.
@@ -26,6 +40,7 @@ The user approved a reusable Segmentation workspace within TEM Workbench that co
 The initial import and recovery cases are the existing 6k sessions: Ti–3Fe (31 strokes: 16 Beta, 6 Bright alpha, 9 Other alpha), Ti–1.5Fe (21: 10, 7, 4), and Ti–1.5W–1.5Fe (21: 8, 6, 7). Their classifiers, editable ROI archives, settings and probability maps already exist outside Workbench. Import must preserve those checkpoints and verify class assignments and stroke geometry; restoration must not also load the ARFF in a way that duplicates examples.
 
 Acceptance should cover checkpoint restoration after process failure, unchanged baseline files, reproducible experiment provenance, correct class-channel mapping, exact mask counts and calibrated exports on the complete specimen ROI. Compare model quality on reserved regions or additional fields when available; a changed selected-area percentage alone is not evidence of improved segmentation. Existing FFT candidate-support maps remain a separate analysis mode. Additional segmentation engines and pooled multi-image classifiers are outside the first version.
+
 
 ## AZtec sparse-channel errors — requested and completed locally 10 December 2026
 
