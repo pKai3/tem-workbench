@@ -1,12 +1,28 @@
 # TEM Workbench implementation plan
 
-Last updated: 11 December 2026
+Last updated: 12 December 2026
 
 ## Fiji segmentation workspace — approved and implemented locally 11 December 2026
 
 Implementation: `5532945` on `codex/fiji-segmentation`, integrated into the primary GitHub checkout on 11 December 2026 after preserving the existing Figures/AZtec work in `be637f9`. The installed Dock launcher points to this checkout. No packaged release was published.
 
 Integration verification: all 83 JavaScript suites pass. The combined Python suite ran 831 tests with 14 skips; three sandbox-blocked checks passed when rerun with access to the application's export staging directory and process list. The primary checkout detects Fiji and resolves all four saved fields and their probability maps, including the latest 20-stroke Ti–3Fe 2k draft. The standalone development server was stopped; the normal checkout now indexes the existing study folders without copying or replacing training data. Native launcher automation timed out, so launch through the Dock app was not independently verified during this integration.
+
+### Duplicate-run guards and clearer review controls — completed locally 12 December 2026
+
+Prediction checks the classifier bytes, specimen pixels, class order and feature settings before queuing Fiji. An existing result is reused; an already queued/running request is returned without creating another job. TIFF metadata/compression and renamed runs do not disguise identical pixels. **Force rerun…** explicitly confirms repeated prediction and records it in the new run. Old results are retained. Training similarly matches frozen image pixels, annotations, classes and settings (including seed) across the selected training set; unchanged inputs reuse a saved classifier or active job. **Force retrain** is explicit and recorded. Historical sessions with complete frozen inputs can be matched; imported classifiers without verified training inputs are not assumed to match. Basic still trains one image; Advanced supports pooled selected-image training. The frontend requires the new backend capability before accepting new train/predict requests, avoiding unguarded execution against an older running server.
+
+Comparison choices group repeated applications of the same model to the same image. The backend also rejects same-image/same-model pairs. Basic starts with different-image comparison; insufficient distinct versions produces an explanation instead of two equivalent panels. Compact panel headers place the selector, muted classifier, cutoff/area and zoom controls beside their image; global navigation/display controls stay together. Independent cutoffs and both charts remain available. Forced runs remain accessible in Output/history.
+
+Output now exposes phase selection, minimum probability, selected area and a live cutoff curve. All-phase view keeps the threshold controls visible but disabled and explains how to activate them; clicking a phase key also selects it. **Hold original · Space** temporarily hides masks in Output and Compare, restoring them on release or focus loss. Train retains Space-pan. Fiji activity names the target image in bold, with the classifier/run information in muted text.
+
+Training classes use a table with colour, editable name, stroke count, stroke destination and removal action. Removing a populated class requires an explicit move/delete choice. Minimum two classes and Undo are retained.
+
+The Study dropdown labels each entry Basic or Advanced before selection. Existing studies without a workflow record are Advanced; same-name studies with different modes across All projects display Basic / Advanced. The All studies entry and stored selection values are unchanged.
+
+Verification: **44 focused Python tests** and **83 JavaScript suites** pass. Tests cover unchanged/compressed-TIFF inputs, model copies, active-job deduplication, explicit force flags, changed models/pixels/labels/settings, legacy frozen training inputs and duplicate comparisons. Isolated browser checks verified Basic defaults, existing-result reuse, actual forced Fiji training and its saved label, Output cutoff/chart agreement, Space press/release, table rename/stroke moves and Undo. Desktop comparison controls were visually checked. The installed app was not restarted: native app control stalled; it still needs quitting/reopening to load the backend guards. No release/version bump or architecture refresh.
+
+Read-only calibration investigation: the shared Figures footer OCR reads the 2k “10 µm” label as “10mm” after a palette-image resize, and accepts that unit without an ambiguity check. The three Basic Test 2k images are stored at 23,364.486 nm/px; their bars imply 23.364486 nm/px (10 µm / 428 px). The three 6k values, 7.8125 nm/px (1 µm / 128 px), are correct. This investigation did not modify source images, saved calibration, training or the OCR pipeline; correction remains outstanding.
 
 ### Basic studies, separate results and compact controls — completed locally 11 December 2026
 

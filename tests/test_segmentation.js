@@ -178,3 +178,22 @@ assert(isApplicationResult({action:'predict'}));assert(!isApplicationResult({act
 const comparison=require('../web/segmentation-compare.js');
 assert.deepEqual(comparison.commonClasses([{classes:['Beta','Alpha']},{classes:['Alpha','Beta','Other']},{classes:['Beta','Other']}]),['Beta']);
 assert.deepEqual(comparison.commonClasses([{classes:['A']},{classes:['B']}]),[]);
+
+// A zero-baseline cutoff curve uses the same inclusive rule as the exported mask.
+const {cutoffCurve}=require('../web/segmentation-viewer.js');
+const cutoffHist=Array(101).fill(0);cutoffHist[0]=2;cutoffHist[70]=3;cutoffHist[100]=5;
+assert.equal(cutoffCurve(cutoffHist)[0],100);
+assert.equal(cutoffCurve(cutoffHist)[70],80);
+assert.equal(cutoffCurve(cutoffHist)[71],50);
+assert.equal(cutoffCurve(cutoffHist)[100],50);
+assert(cutoffCurve(Array(101).fill(0)).every(v=>v===0));
+for(let cutoff=0;cutoff<=100;cutoff++)assert.equal(cutoffCurve(cutoffHist)[cutoff],area(cutoffHist,cutoff));
+
+const {uniqueResults}=require('../web/segmentation-compare.js');
+const model={image:'a',version:'trained'};
+const repeated=[{image:'a',version:'trained',model_ref:model},{image:'a',version:'repeat',model_ref:model}];
+assert.equal(uniqueResults(repeated).length,1);
+assert.equal(uniqueResults(repeated)[0].version,'repeat');
+assert.equal(uniqueResults([...repeated,{image:'b',version:'application',model_ref:model}]).length,2);
+assert.equal(uniqueResults([...repeated,{image:'a',version:'new',model_ref:{image:'a',version:'new'}}]).length,2);
+assert.equal(uniqueResults([{...repeated[0],model_sha256:'same'},{...repeated[1],model_ref:{image:'a',version:'copy'},model_sha256:'same'}]).length,1);

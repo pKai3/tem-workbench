@@ -40,6 +40,8 @@ class Segmentation:
         self.closing = False
         self.prepared = {}
         self.image_sources = {}
+        self._pixel_hashes = {}
+        self._training_hashes = {}
         if self.root.exists():
             for p in sorted(self.root.glob('*/job.json')):
                 job = read_json(p)
@@ -107,7 +109,7 @@ class Segmentation:
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
-                    'saved_version_actions': True,
+                    'saved_version_actions': True, 'duplicate_run_guards': True,
                     'study_workflows': self.workflows.records(), 'basic_studies': True,
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
@@ -372,6 +374,67 @@ class Segmentation:
         self.submit(study['id'], 'decode', {'version': study['versions'][-1], 'label': 'Import editable strokes'})
         return study
 
+    def _pixel_hash(self, path):
+        """Compare specimen pixels independently of TIFF metadata and compression."""
+        path = Path(path)
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        if key not in self._pixel_hashes:
+            with Image.open(path) as im: array = np.asarray(im)
+            h = hashlib.sha256(str((array.shape, array.dtype.str)).encode())
+            h.update(array.tobytes())
+            self._pixel_hashes[key] = h.hexdigest()
+        return self._pixel_hashes[key]
+
+    def _prediction_identity(self, image_file, model_folder, state):
+        return dict(pixels=self._pixel_hash(image_file),
+                    classifier=digest(safe_file(model_folder, state['classifier'])),
+                    classes=state['classes'], settings=state.get('classifier_settings') or state['settings'])
+
+    @staticmethod
+    def _training_input(pixels, data):
+        # Stroke IDs, draft revisions and image names do not affect learning.
+        strokes = [{k: v for k, v in s.items() if k != 'id'} for s in data['strokes']]
+        return dict(pixels=pixels, classes=data['classes'], strokes=strokes)
+
+    @staticmethod
+    def _training_key(inputs, cfg):
+        return signature({'inputs': sorted(signature(i) for i in inputs), 'settings': cfg})
+
+    def _saved_training_identity(self, folder, state):
+        if state.get('training_identity'): return state['training_identity']
+        key = str(folder)
+        if key not in self._training_hashes:
+            inputs = []
+            if state.get('training_inputs'):
+                with zipfile.ZipFile(safe_file(folder, state['training_inputs'])) as archive:
+                    manifest = json.loads(archive.read('manifest.json'))
+                    for item in manifest['images']:
+                        with Image.open(io.BytesIO(archive.read(item['image']))) as im: array = np.asarray(im)
+                        h = hashlib.sha256(str((array.shape, array.dtype.str)).encode()); h.update(array.tobytes())
+                        data = json.loads(archive.read(item['annotations']))
+                        inputs.append(self._training_input(h.hexdigest(), data))
+            elif state.get('model_training_status') == 'matches saved annotations and settings' and state.get('annotations') and state.get('image'):
+                data = read_json(safe_file(folder, state['annotations']))
+                inputs.append(self._training_input(self._pixel_hash(safe_file(folder, state['image'])), data))
+            cfg = state.get('classifier_settings') or state['settings']
+            self._training_hashes[key] = self._training_key(inputs, cfg) if inputs else None
+        return self._training_hashes[key]
+
+    def _existing_prediction(self, sid, identity):
+        for vid in reversed(self.store.study(sid)['versions']):
+            folder, state = self.store.version(sid, vid)
+            if not state.get('probabilities') or not safe_file(folder, state['probabilities']).is_file(): continue
+            saved_identity = state.get('prediction_identity')
+            if not saved_identity and state.get('image'):
+                model_folder, model = folder, state
+                if not model.get('classifier') and state.get('model_ref'):
+                    model_folder, model = self.classifiers.resolve(state['model_ref'])
+                if model.get('classifier'):
+                    saved_identity = self._prediction_identity(safe_file(folder, state['image']), model_folder, model)
+            if saved_identity == identity: return vid
+        return None
+
     def submit(self, sid, action, body):
         if action not in ('decode', 'checkpoint', 'train', 'predict', 'gui'): raise ValueError('Unknown segmentation action.')
         runtime = self.configuration()
@@ -430,10 +493,37 @@ class Segmentation:
                 if not all(counts): raise ValueError('Add at least one stroke to every class before training.')
             cfg = settings(body.get('settings') or draft['settings'])
             if saved_gui: cfg = settings(state['settings'])
+            if action == 'train':
+                training_identity = self._training_key([
+                    self._training_input(self._pixel_hash(self.store.folder(image['id']) / 'source.tif'), data)
+                    for image, data in training], cfg)
+                for existing in self.jobs.values():
+                    if existing.get('training_identity') == training_identity and existing['action'] == 'train' and existing['state'] in ('queued', 'running') and group_path(self.store.study(existing['study']))[:2] == group_path(study)[:2]:
+                        return {**copy.deepcopy(existing), 'reused': True, 'reuse_reason': 'active'}
+                if body.get('force_retrain') is not True:
+                    for family in self.classifiers.catalog():
+                        if family['scope'] != group_path(study)[:2]: continue
+                        for version in reversed(family['versions']):
+                            folder, trained = self.store.version(version['ref']['image'], version['ref']['version'])
+                            if self._saved_training_identity(folder, trained) == training_identity:
+                                self.workflows.trained(study, version['ref'])
+                                return dict(study=version['ref']['image'], action='train', state='complete', version=version['ref']['version'],
+                                            model_ref=version['ref'], reused=True, reuse_reason='saved')
             if action == 'predict':
                 prediction_state = model_state if model_ref else state
                 if not prediction_state.get('classifier'): raise ValueError('Choose a trained classifier.')
                 cfg = prediction_state.get('classifier_settings') or prediction_state['settings']
+                model_ref = prediction_state.get('model_ref') or model_ref or {'image': sid, 'version': prediction_state['id']}
+                identity = self._prediction_identity(self.store.folder(sid) / 'source.tif', model_session, prediction_state)
+                for existing in self.jobs.values():
+                    if existing['study'] == sid and existing['state'] in ('queued', 'running') and (
+                            existing.get('prediction_identity') == identity or
+                            existing.get('action') == 'predict' and existing.get('model_ref') == model_ref and not existing.get('prediction_identity')):
+                        return {**copy.deepcopy(existing), 'reused': True, 'reuse_reason': 'active'}
+                existing_version = self._existing_prediction(sid, identity)
+                if existing_version and body.get('force_rerun') is not True:
+                    return dict(study=sid, action='predict', state='complete', version=existing_version,
+                                model_ref=model_ref, reused=True, reuse_reason='saved')
             job_id = uuid.uuid4().hex
             jobfolder = self.root / job_id; jobfolder.mkdir(parents=True)
             output = jobfolder / 'output'; output.mkdir()
@@ -484,6 +574,8 @@ class Segmentation:
                        state='queued', stage='Queued', created_at=time.time(), settings=cfg,
                        training_signature=request['training_signature'], runtime=runtime, draft_revision=draft['revision'])
             if family: job.update(classifier_family=family, training_images=training_records)
+            if action == 'train': job.update(training_identity=training_identity, force_retrain=body.get('force_retrain') is True)
+            if action == 'predict': job.update(prediction_identity=identity, force_rerun=body.get('force_rerun') is True)
             if model_ref: job['model_ref'] = copy.deepcopy(model_ref)
             elif action in ('predict', 'checkpoint') and model_state and model_state.get('classifier'):
                 job['model_ref'] = model_state.get('model_ref') or {'image': sid, 'version': model_state['id']}
@@ -551,6 +643,10 @@ class Segmentation:
                              training_inputs='training_inputs.zip', model_training_status='matches saved multi-image training snapshots')
                 state['training_pixel_counts'] = read_json(output / 'training_counts.json')
             if job.get('model_ref'): state['model_ref'] = job['model_ref']
+            if job.get('prediction_identity'): state['prediction_identity'] = job['prediction_identity']
+            if job.get('force_rerun'): state['force_rerun'] = True
+            if job.get('training_identity'): state['training_identity'] = job['training_identity']
+            if job.get('force_retrain'): state['force_retrain'] = True
             vid, stage = self.store.stage(job['study'])
             try:
                 for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities', 'training_inputs'):
@@ -612,11 +708,16 @@ class Segmentation:
         if len({(item['image'], item['version']) for item in items}) != len(items):
             raise ValueError('Choose distinct results for each panel.')
         catalog = self.classifiers.catalog(); entries = []
+        compared_models = set()
         for item, image in zip(items, images):
             if item['version'] not in image['versions']: raise ValueError('This result has been deleted.')
-            result = self.store.comparison(item['image'], [item['version']], channel)
             _, saved = self.store.version(item['image'], item['version'])
             ref = saved.get('model_ref') or item
+            model_key = saved.get('file_sha256', {}).get(saved.get('classifier')) or (ref['image'], ref['version'])
+            if mode == 'same' and model_key in compared_models:
+                raise ValueError('These results use the same classifier on the same image. Choose a different classifier version.')
+            compared_models.add(model_key)
+            result = self.store.comparison(item['image'], [item['version']], channel)
             model = next(((f, v) for f in catalog for v in f['versions'] if v['ref'] == ref), None)
             label = 'Classifier provenance unavailable'; warning = ''
             if model:

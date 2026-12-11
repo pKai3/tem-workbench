@@ -33,11 +33,23 @@
   [metadata.calibration.pixel_width,metadata.calibration.pixel_height].forEach((size,i)=>{const resolution=1/size,denominator=Math.max(1,Math.min(1e6,Math.floor(4e9/resolution)));v.setUint32(xAt+i*8,Math.round(resolution*denominator),true);v.setUint32(xAt+i*8+4,denominator,true)});
   return buffer;
  }
+ function cutoffCurve(hist){const total=hist.reduce((a,b)=>a+b,0),curve=Array(hist.length);let selected=0;for(let t=hist.length-1;t>=0;t--){selected+=hist[t];curve[t]=total?100*selected/total:0}return curve}
+ function renderCutoffChart(svg,channels,selected,cutoff){
+  svg.replaceChildren();const W=1000,H=220,m={l:58,r:24,t:34,b:38},x=t=>m.l+t/100*(W-m.l-m.r),y=a=>H-m.b-a/100*(H-m.t-m.b);
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.setAttribute('aria-label','Selected area versus minimum probability; both axes run from zero to 100 percent');
+  const add=(tag,attrs,text)=>{const e=svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));if(text!==undefined)e.textContent=text;svg.append(e);return e};
+  const curves=channels.map(c=>cutoffCurve(c.hist));
+  add('text',{x:m.l,y:18,fill:'#c8d5e1','font-size':12},selected<0?'Phase probability curves · choose a phase to review its mask':channels[selected].name+' · '+curves[selected][cutoff].toFixed(2)+'% selected at ≥ '+cutoff+'% probability');
+  for(let n=0;n<=100;n+=20){add('line',{x1:m.l,x2:W-m.r,y1:y(n),y2:y(n),stroke:'#354352'});add('text',{x:m.l-8,y:y(n)+4,'text-anchor':'end',fill:'#a8b9ca','font-size':11},n+'%');add('text',{x:x(n),y:H-m.b+18,'text-anchor':'middle',fill:'#a8b9ca','font-size':11},n)}
+  add('text',{x:W/2,y:H-3,'text-anchor':'middle',fill:'#c8d5e1','font-size':12},'Minimum phase probability (%)');
+  curves.forEach((curve,i)=>add('polyline',{points:curve.map((v,t)=>`${x(t)},${y(v)}`).join(' '),fill:'none',stroke:channels[i].color,'stroke-width':selected===i?3:2,opacity:selected<0||selected===i?1:.2,'data-phase':channels[i].name}));
+  if(selected>=0){const color=channels[selected].color,percent=curves[selected][cutoff];add('line',{x1:x(cutoff),x2:x(cutoff),y1:m.t,y2:H-m.b,stroke:color,'stroke-dasharray':'4 3'});add('circle',{cx:x(cutoff),cy:y(percent),r:5,fill:color});const right=cutoff>80;add('text',{x:x(cutoff)+(right?-10:10),y:Math.max(m.t+14,Math.min(H-m.b-8,y(percent)-10)),fill:color,'font-size':14,'font-weight':700,'text-anchor':right?'end':'start'},percent.toFixed(2)+'%')}
+ }
  function download(name,blob){const link=document.createElement('a'),url=URL.createObjectURL(blob);link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000)}
- if(typeof module==='object')module.exports={area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView};
+ if(typeof module==='object')module.exports={area,cutoffCurve,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView};
  if(typeof document==='undefined')return;
  async function pixels(base64){const image=new Image();image.src='data:image/png;base64,'+base64;await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0);const rgba=ctx.getImageData(0,0,c.width,c.height).data;return{image,gray:Uint8Array.from({length:c.width*c.height},(_,i)=>rgba[i*4])}}
- async function mount(root,data,isCurrent=()=>true){
+ async function mount(root,data,isCurrent=()=>true,choices=[]){
   const entries=data.entries||data.versions.map(v=>({...v,study:data.study,raw:data.raw}));
   const sameImage=data.same_image??true,letters=['A','B','C','D'],colors=['#65b9ff','#ffb775','#bda0ff','#73dbb1'];
   const rawCache=new Map();
@@ -45,7 +57,7 @@
   if(!isCurrent())return null;root.replaceChildren();root.className='seg-viewer';
   const cuts=versions.map((_,i)=>data.selection?.cutoffs?.[i]??70);
   const views=versions.map((v,i)=>({cx:v.study.width/2,cy:v.study.height/2,scale:0,...(data.selection?.views?.[i]||data.selection?.view)}));
-  let opacity=data.selection?.opacity??.55,mode='overlay',linked=false,blink=false,raf=0,computeFrame=0,destroyed=false;
+  let opacity=data.selection?.opacity??.55,mode='overlay',linked=false,blink=false,peek=false,raf=0,computeFrame=0,destroyed=false;
   const fields=[],ranges=[],captions=[],canvases=[],buffers=[],observers=[],zoomPickers=[];
   const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
   function button(text,action){const b=node('button',text);b.type='button';b.onclick=action;return b}
@@ -57,17 +69,24 @@
   const link=node('label');link.className='seg-check';const check=node('input');check.type='checkbox';check.onchange=()=>{linked=check.checked;if(linked)selectCut(0,cuts[0])};link.append(check,document.createTextNode('Link cutoffs'));
   const opacityLabel=node('label','Opacity'),op=node('input');op.type='range';op.min=0;op.max=100;op.step=5;op.value=opacity*100;op.oninput=()=>{opacity=Number(op.value)/100;compute()};opacityLabel.append(op);
   const display=node('select');display.setAttribute('aria-label','Comparison display');for(const [value,text]of [['overlay','Overlay'],['mask','Mask'],['probability','Probability'],...(sameImage?[['difference','Changed from A']]:[])]){const o=node('option',text);o.value=value;display.append(o)}display.onchange=()=>{mode=display.value;compute()};
-  controls.append(navigationLabel,display,opacityLabel,link,node('span',sameImage?'Linked pan and zoom':'Independent pan and zoom'));
+  const original=button('Hold original · Space',()=>{});original.title='Hold to hide the masks; release to restore them';original.setAttribute('aria-pressed','false');
+  const showOriginal=value=>{peek=value;original.setAttribute('aria-pressed',String(value));schedule()};
+  original.onpointerdown=e=>{if(e.button!==0)return;original.setPointerCapture(e.pointerId);showOriginal(true)};original.onpointerup=original.onpointercancel=original.onlostpointercapture=()=>showOriginal(false);
+  original.onkeydown=e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();showOriginal(true)}};original.onkeyup=e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();showOriginal(false)}};
+  const keyDown=e=>{if(root.getClientRects().length&&e.code==='Space'&&!e.altKey&&!e.metaKey&&!e.ctrlKey&&!document.querySelector('dialog[open]')&&!e.target.closest('input,select,textarea,button,a,[contenteditable]')){e.preventDefault();showOriginal(true)}};
+  const keyUp=e=>{if(e.code==='Space')showOriginal(false)},blur=()=>showOriginal(false);
+  document.addEventListener('keydown',keyDown);window.addEventListener('keyup',keyUp);window.addEventListener('blur',blur);
+  controls.append(navigationLabel,display,opacityLabel,link,original,node('span',sameImage?'Linked pan / zoom':'Independent pan / zoom'));
   function setView(index,changes){if(sameImage)views.forEach(v=>Object.assign(v,changes));else Object.assign(views[index],changes);schedule()}
   function addZoomControls(host,index,label){const v=versions[index],picker=zoomControl(label,value=>setView(index,value==='fit'?{cx:v.study.width/2,cy:v.study.height/2,scale:0}:{scale:Number(value)/100}));zoomPickers[index]=picker;host.append(picker.label,button('Fit',()=>setView(index,{cx:v.study.width/2,cy:v.study.height/2,scale:0})),button('100%',()=>setView(index,{scale:1})),button('+',()=>zoom(index,1.5)),button('−',()=>zoom(index,1/1.5)))}
   if(sameImage){addZoomControls(controls,0,'Comparison zoom');const hold=button('Hold A',()=>{});hold.onpointerdown=e=>{hold.setPointerCapture(e.pointerId);blink=true;schedule()};hold.onpointerup=hold.onpointercancel=()=>{blink=false;schedule()};controls.append(hold)}
   const pair=node('div');pair.className='seg-view-pair';pair.style.setProperty('--comparison-count',versions.length);root.append(pair);
   versions.forEach((version,i)=>{
-   const col=node('section'),title=node('h3',letters[i]+' · '+version.study.name),model=node('div',version.classifier_label||version.label),saved=node('small',version.label),caption=node('div'),canvas=node('canvas');
-   col.style.setProperty('--comparison-color',colors[i]);col.className='seg-comparison-card';model.className='seg-panel-model';saved.className='hint';caption.className='selected-area';canvas.setAttribute('aria-label',letters[i]+' · '+version.study.name+' comparison image');
-   col.append(title,model,saved);if(version.model_warning){const warning=node('span',version.model_warning);warning.className='seg-model-warning';col.append(warning)}
-   const cutoff=node('label','Probability cutoff (%)');cutoff.className='seg-panel-cutoff';const field=node('input');field.type='number';field.min=0;field.max=100;field.step=1;field.value=cuts[i];field.setAttribute('aria-label',letters[i]+' probability cutoff percent');field.oninput=()=>{if(field.value!=='')selectCut(i,Number(field.value))};fields.push(field);
-   const range=node('input');range.type='range';range.min=0;range.max=100;range.step=1;range.value=cuts[i];range.setAttribute('aria-label',letters[i]+' cutoff slider');range.oninput=()=>selectCut(i,Number(range.value));ranges.push(range);cutoff.append(field,range);col.append(cutoff,caption);
+   const col=node('section'),header=node('header'),title=node('h3',letters[i]+' · '+version.study.name),model=node('div',version.classifier_label||version.label),caption=node('strong'),canvas=node('canvas');
+   col.style.setProperty('--comparison-color',colors[i]);col.className='seg-comparison-card';header.className='seg-comparison-heading';model.className='seg-panel-model';caption.className='selected-area';canvas.setAttribute('aria-label',letters[i]+' · '+version.study.name+' comparison image');canvas.tabIndex=0;
+   header.append(title,model);if(choices[i]){choices[i].title='Choose the image and classifier for panel '+letters[i];header.append(choices[i])}col.append(header);if(version.model_warning){const warning=node('span',version.model_warning);warning.className='seg-model-warning';col.append(warning)}
+   const cutoffRow=node('div');cutoffRow.className='seg-panel-mask';const cutoff=node('label','Cutoff (%)');cutoff.className='seg-panel-cutoff';const field=node('input');field.type='number';field.min=0;field.max=100;field.step=1;field.value=cuts[i];field.setAttribute('aria-label',letters[i]+' probability cutoff percent');field.oninput=()=>{if(field.value!=='')selectCut(i,Number(field.value))};fields.push(field);
+   const range=node('input');range.type='range';range.min=0;range.max=100;range.step=1;range.value=cuts[i];range.setAttribute('aria-label',letters[i]+' cutoff slider');range.oninput=()=>selectCut(i,Number(range.value));ranges.push(range);cutoff.append(field,range);cutoffRow.append(cutoff,caption);col.append(cutoffRow);
    if(!sameImage){const nav=node('div');nav.className='seg-row seg-panel-navigation';addZoomControls(nav,i,letters[i]+' zoom');col.append(nav)}
    col.append(canvas);pair.append(col);captions.push(caption);canvases.push(canvas);buffers.push(node('canvas'));
    const exports=node('div');exports.className='seg-row';exports.append(button('Mask TIFF',()=>exportMask(i,'tif')),button('Mask PNG',()=>exportMask(i,'png')),button('Overlay PNG',()=>exportMask(i,'overlay')));col.append(exports);
@@ -84,9 +103,9 @@
   function paint(index,target,displayMode=mode){const v=versions[index],w=v.study.width,h=v.study.height;target.width=w;target.height=h;const ctx=target.getContext('2d'),im=ctx.createImageData(w,h),out=im.data,scores=v.gray;
    for(let p=0;p<v.raw.gray.length;p++){const g=v.raw.gray[p],selected=scores[p]>=cuts[index];let r=g,green=g,b=g;if(displayMode==='mask')r=green=b=selected?255:0;else if(displayMode==='probability')r=green=b=Math.round(scores[p]*2.55);else if(displayMode==='difference'&&index>0&&sameImage){const aa=versions[0].gray[p]>=cuts[0],bb=selected;if(aa!==bb){r=aa?255:50;green=aa?70:220;b=aa?200:255}}else if(selected){r=Math.round(g*(1-opacity));green=Math.round(g*(1-opacity)+189*opacity);b=Math.round(g*(1-opacity)+140*opacity)}out[p*4]=r;out[p*4+1]=green;out[p*4+2]=b;out[p*4+3]=255}ctx.putImageData(im,0,0);
   }
-  function compute(){versions.forEach((v,i)=>{paint(i,buffers[i]);captions[i].textContent=area(v.hist,cuts[i]).toFixed(2)+'% selected · cutoff '+cuts[i]+'%'});renderCharts();schedule()}
+  function compute(){versions.forEach((v,i)=>{paint(i,buffers[i]);captions[i].textContent=area(v.hist,cuts[i]).toFixed(2)+'% area';captions[i].title='Selected fraction of the complete image at cutoff '+cuts[i]+'%'});renderCharts();schedule()}
   function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
-  function draw(){raf=0;canvases.forEach((canvas,i)=>{const v=versions[i],view=views[i],w=v.study.width,h=v.study.height,rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,cw=Math.round(rect.width*dpr),ch=Math.round(rect.height*dpr);if(!cw||!ch)return;if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}if(view.scale)Object.assign(view,constrainView(view,rect.width,rect.height,w,h));else{view.cx=w/2;view.cy=h/2}const scale=view.scale||Math.min(rect.width/w,rect.height/h),ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);if(zoomPickers[i])syncZoom(zoomPickers[i].select,scale,!view.scale,minimumZoom(rect.width,rect.height,w,h));ctx.translate(rect.width/2,rect.height/2);ctx.scale(scale,scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=scale<1;ctx.drawImage(buffers[blink&&sameImage?0:i],0,0)})}
+  function draw(){raf=0;canvases.forEach((canvas,i)=>{const v=versions[i],view=views[i],w=v.study.width,h=v.study.height,rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,cw=Math.round(rect.width*dpr),ch=Math.round(rect.height*dpr);if(!cw||!ch)return;if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}if(view.scale)Object.assign(view,constrainView(view,rect.width,rect.height,w,h));else{view.cx=w/2;view.cy=h/2}const scale=view.scale||Math.min(rect.width/w,rect.height/h),ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);if(zoomPickers[i])syncZoom(zoomPickers[i].select,scale,!view.scale,minimumZoom(rect.width,rect.height,w,h));ctx.translate(rect.width/2,rect.height/2);ctx.scale(scale,scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=scale<1;ctx.drawImage(peek?v.raw.image:buffers[blink&&sameImage?0:i],0,0)})}
   function zoom(i,factor,anchor){const canvas=canvases[i],v=versions[i],view=views[i],rect=canvas.getBoundingClientRect(),scale=view.scale||Math.min(rect.width/v.study.width,rect.height/v.study.height);setView(i,zoomAt({...view,scale},factor,anchor||[rect.width/2,rect.height/2],rect.width,rect.height,minimumZoom(rect.width,rect.height,v.study.width,v.study.height)))}
   canvases.forEach((canvas,i)=>{let drag=null;const v=versions[i],scale=()=>views[i].scale||Math.min(canvas.clientWidth/v.study.width,canvas.clientHeight/v.study.height);canvas.onpointerdown=e=>{if(e.button!==0)return;drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(!drag)return;const s=scale();setView(i,{scale:s,cx:views[i].cx-(e.clientX-drag[0])/s,cy:views[i].cy-(e.clientY-drag[1])/s});drag=[e.clientX,e.clientY]};canvas.onpointerup=canvas.onpointercancel=()=>{drag=null};canvas.addEventListener('wheel',e=>{e.preventDefault();const action=wheelAction(e,navigation.value);if(action.zoom){const rect=canvas.getBoundingClientRect();zoom(i,Math.exp(-action.delta*.012),[e.clientX-rect.left,e.clientY-rect.top])}else{const s=scale();setView(i,{scale:s,cx:views[i].cx+action.dx/s,cy:views[i].cy+action.dy/s})}},{passive:false});const observer=new ResizeObserver(schedule);observer.observe(canvas);observers.push(observer)});
   function renderCharts(){
@@ -103,7 +122,7 @@
    });
   }
   function exportMask(i,kind){const v=versions[i],name=(v.study.name+'_'+v.label+'_'+data.channel+'_P'+cuts[i]).replace(/[^\w.-]/g,'_');if(kind==='tif'){const bytes=threshold(v.gray,cuts[i]);download(name+'.tif',new Blob([tiff(bytes,v.study.width,v.study.height,{...metadata(),calibration:v.study.calibration,selected_image:v.study.id,selected_version:v.id,cutoff_percent:cuts[i],selected_pixels:bytes.reduce((a,b)=>a+(b?1:0),0)})],{type:'image/tiff'}));return}const c=node('canvas');paint(i,c,kind==='overlay'?'overlay':'mask');c.toBlob(blob=>download(name+'_'+kind+'.png',blob),'image/png')}
-  compute();return{snapshot:()=>({...data,selection:{cutoffs:cuts,views,opacity,navigation:navigation.value}}),destroy:()=>{destroyed=true;window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
+  compute();return{snapshot:()=>({...data,selection:{cutoffs:cuts,views,opacity,navigation:navigation.value}}),destroy:()=>{destroyed=true;document.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp);window.removeEventListener('blur',blur);window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
  }
- window.SegmentationViewer={mount,download,area,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
+ window.SegmentationViewer={mount,download,area,cutoffCurve,renderCutoffChart,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
 })();

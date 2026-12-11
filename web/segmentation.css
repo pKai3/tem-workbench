@@ -61,3 +61,34 @@ body[data-study-mode=basic] .seg-advanced-only,body[data-study-mode=basic] .seg-
 .seg-context .seg-application{flex:1;border:0;border-radius:0;background:none;padding:0!important;min-width:300px}.seg-context .seg-application h2,.seg-context .seg-application-fields>div:first-child{display:none}.seg-context .seg-application-body{gap:6px}.seg-context .seg-application-fields{min-width:200px}.seg-context #application-classifier{max-width:460px!important}.seg-context .seg-application-action{max-width:none}.seg-context #assigned-model-warning{max-width:210px}.seg-context .seg-application button{white-space:nowrap}
 
 .seg-context .seg-application{flex:0 1 auto;min-width:0;margin-left:6px;padding-left:12px!important;border-left:1px solid var(--seg-line)}.seg-context .seg-application-body{justify-content:flex-start;flex-wrap:nowrap}.seg-context .seg-application-fields{flex:0 1 390px;width:clamp(200px,27vw,390px);min-width:180px}.seg-context .seg-application-action{flex:none}.seg-context #application-classifier{width:100%}.seg-context .seg-application-action button{margin:0}.seg-context .seg-application-fields>div:first-child:after,.seg-context .seg-application-fields strong:after{content:none}
+
+/* Output has its own visible phase-mask controls and a single-image cutoff chart. */
+body:not([data-segmentation-mode=output]) #result-chart-panel{display:none!important}
+.seg-workspace #result-controls.seg-output-controls{margin:0;padding-bottom:6px;border-bottom:1px solid var(--seg-line);align-items:center;flex:none}
+.seg-output-controls label{flex-direction:row!important;align-items:center}.seg-output-controls #result-version{max-width:260px}.seg-output-controls #result-phase{min-width:105px}.seg-output-controls #result-area{font-size:14px;font-variant-numeric:tabular-nums;min-width:132px;color:var(--seg-accent)}
+#result-phase-hint{font-size:11px}#result-peek[aria-pressed=true]{border-color:var(--seg-accent);background:#244350}.seg-workspace .seg-result-caption button.seg-phase-key{padding:2px 6px;min-height:24px}.seg-phase-key[aria-pressed=true]{outline:1px solid #fff}
+#result-chart-panel{flex:none;border-top:1px solid var(--seg-line);padding-top:6px}#result-chart-panel summary{cursor:pointer;font-size:12px;color:var(--seg-muted)}#result-chart{display:block;width:100%;height:210px;background:#151c25;border-radius:5px;margin-top:5px}body[data-segmentation-mode=output] .seg-canvas-wrap{min-height:280px}
+.seg-job-detail{color:var(--seg-muted)}#fiji-progress-details .seg-job{display:grid;grid-template-columns:minmax(100px,1fr) minmax(120px,1.4fr) auto auto;gap:9px;align-items:center}#fiji-progress-details .seg-job strong{overflow-wrap:anywhere}#fiji-progress-details .seg-job progress,#fiji-progress-details .seg-job pre,#fiji-progress-details .seg-job .seg-model-warning{grid-column:1/-1}
+
+/* Compact comparison controls, isolated from global form and header styles. */
+.seg-viewer .seg-comparison-tools{margin:0 0 10px;padding:6px 0;border-bottom:1px solid var(--seg-line);gap:8px 14px}
+.seg-viewer .seg-comparison-tools label{flex-direction:row;align-items:center;margin:0;gap:6px;white-space:nowrap}
+.seg-viewer .seg-comparison-tools input[type=range]{width:100px;height:24px;min-height:0}
+.seg-viewer .seg-comparison-heading{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;padding:0;margin:0;background:none;border:0;position:static}
+.seg-viewer .seg-comparison-heading h3{margin:0;font-size:14px}
+.seg-viewer .seg-panel-model{font-size:11px;color:var(--seg-muted)}
+.seg-viewer .seg-comparison-choice{display:flex;flex-direction:row;align-items:center;gap:6px;margin:3px 0 5px;font-size:12px;color:var(--comparison-color)}
+.seg-viewer .seg-comparison-choice select{width:100%;min-width:0;max-width:none;height:30px;padding:4px 7px;font-size:12px;text-overflow:ellipsis}
+.seg-viewer .seg-panel-mask{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.seg-viewer .seg-panel-cutoff{display:flex;flex-direction:row;flex:1 1 180px;align-items:center;justify-content:flex-start;gap:6px;margin:0;white-space:nowrap;font-size:11px}
+.seg-viewer .seg-panel-cutoff input[type=number]{width:52px;flex:0 0 52px;box-sizing:border-box;height:30px;padding:4px 6px}
+.seg-viewer .seg-panel-cutoff input[type=range]{flex:1 1 80px;width:100px;min-width:50px;max-width:200px;height:24px;min-height:0;padding:0;margin:0}
+.seg-viewer .seg-panel-mask .selected-area{font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums;margin-left:auto}
+.seg-viewer .seg-panel-navigation{margin:0 0 3px;flex-wrap:wrap}
+.seg-viewer .seg-panel-navigation label{flex-direction:row;margin:0;white-space:nowrap}
+.seg-viewer .seg-panel-navigation select{width:92px;min-width:92px}
+.seg-viewer .seg-comparison-card{gap:7px}.seg-viewer .seg-comparison-card canvas{height:clamp(260px,42vh,540px)}
+#comparison-choices:empty{display:none}#comparison-panel>.seg-row{margin-top:2px;margin-bottom:8px}#comparison-panel>.seg-row label{margin:0}
+.seg-prediction-notice{margin:0;padding:5px 10px;border-left:3px solid var(--seg-accent);font-size:12px}.seg-prediction-notice #prediction-dismiss{margin-left:auto}
+#class-dialog{width:min(1000px,94vw);box-sizing:border-box;max-width:none;max-height:90dvh;overflow:auto}#class-dialog .hint{margin:10px 0}
+.seg-class-table-wrap{overflow:auto}.seg-class-table{width:100%;table-layout:auto;border-collapse:collapse;font-size:13px}.seg-class-table th,.seg-class-table td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--seg-line);vertical-align:middle}.seg-class-table th:first-child{width:50%}.seg-class-table td:nth-child(2){font-variant-numeric:tabular-nums}.seg-class-table select{min-width:150px;max-width:230px;margin:0}.seg-class-name{display:flex;align-items:center;gap:8px}.seg-class-name input{min-width:100px;flex:1}.seg-class-swatch{width:13px;height:24px;flex:none;border-radius:3px}.seg-class-name button{flex:none}#class-dialog>.seg-row label{margin:0}

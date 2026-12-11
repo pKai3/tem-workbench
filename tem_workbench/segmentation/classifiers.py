@@ -187,7 +187,8 @@ class Classifiers:
                     not state.get('training_images') and state.get('model_training_status') == 'matches saved annotations and settings')
                 predictions.append({'version': vid, 'model_ref': state.get('model_ref') or
                                     {'image': image['id'], 'version': vid}, 'label': state['label'],
-                                    'self_trained': self_trained, 'classes': state['classes']})
+                                    'self_trained': self_trained, 'classes': state['classes'],
+                                    'model_sha256': state.get('file_sha256', {}).get(state.get('classifier'))})
         latest = predictions[-1] if predictions else None
         return {'assignment': assigned, 'latest_prediction': latest,
                 'prediction_needed': bool(assigned and (not latest or latest['model_ref'] != assigned['ref'])),

@@ -604,6 +604,94 @@ class SegmentationTests(unittest.TestCase):
         self.assertFalse(cfg['available']);self.assertTrue(cfg['setup_required'])
         self.assertEqual(cfg['download_url'],'https://imagej.net/software/fiji/downloads')
 
+    def prediction_fixture(self, model_bytes=b'model', model_ref=None):
+        vid, stage = self.store.stage(self.sid)
+        (stage/'classifier.model').write_bytes(model_bytes)
+        with Image.open(self.store.folder(self.sid)/'source.tif') as im:
+            # Different TIFF metadata must not disguise identical input pixels.
+            im.save(stage/'training_image.tif', compression='tiff_deflate')
+        a=np.full((16,16),.7,np.float32)
+        Image.fromarray(a).save(stage/'probabilities.tif',save_all=True,append_images=[Image.fromarray(1-a)])
+        state=dict(classes=['Beta','Alpha'],settings=settings({}),classifier='classifier.model',
+                   image='training_image.tif',probabilities='probabilities.tif')
+        if model_ref: state['model_ref']=model_ref
+        self.store.publish(self.sid,vid,stage,state,'Training result')
+        return {'image':self.sid,'version':vid}
+
+    def test_prediction_reuses_training_result_and_force_is_explicit(self):
+        model=self.prediction_fixture()
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            for force in (False, 'true', 1):
+                result=service.submit(self.sid,'predict',{'model_ref':model,'force_rerun':force})
+                self.assertTrue(result['reused']);self.assertEqual(result['version'],model['version'])
+                self.assertEqual(service.jobs,{})
+            job=service.submit(self.sid,'predict',{'model_ref':model,'force_rerun':True})
+            self.assertTrue(job['force_rerun']);self.assertEqual(len(service.jobs),1)
+            again=service.submit(self.sid,'predict',{'model_ref':model,'force_rerun':True})
+            self.assertEqual(again['id'],job['id']);self.assertEqual(again['reuse_reason'],'active')
+        self.assertEqual(service.store.study(self.sid)['versions'],[model['version']])
+
+    def test_changed_pixels_or_model_can_run_and_same_content_versions_reuse(self):
+        model=self.prediction_fixture()
+        clone=self.prediction_fixture()
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            self.assertTrue(service.submit(self.sid,'predict',{'model_ref':clone})['reused'])
+            Image.fromarray(np.zeros((16,16),np.uint8)).save(self.store.folder(self.sid)/'source.tif')
+            changed=service.submit(self.sid,'predict',{'model_ref':model})
+            self.assertNotIn('reused',changed)
+            newer=self.prediction_fixture(b'new model')
+            # Remove only the fixture's probability file to represent a model with no prediction.
+            folder,_=self.store.version(self.sid,newer['version']);(folder/'probabilities.tif').unlink()
+            different=service.submit(self.sid,'predict',{'model_ref':newer})
+            self.assertNotIn('reused',different);self.assertNotEqual(changed['id'],different['id'])
+
+    def test_comparison_rejects_reapplication_of_same_classifier(self):
+        model=self.prediction_fixture();repeat=self.prediction_fixture(model_ref=model)
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        with self.assertRaisesRegex(ValueError,'same classifier'):
+            service.compare_items([model,repeat],'Beta','same')
+        other=self.prediction_fixture(b'different model')
+        self.assertEqual(len(service.compare_items([model,other],'Beta','same')['entries']),2)
+
+    def test_training_reuses_frozen_inputs_and_allows_explicit_force_or_edits(self):
+        draft=self.store.draft(self.sid)
+        draft['strokes']=[dict(id='a',class_index=0,points=[[1,1],[3,3]],stroke_width=1),
+                          dict(id='b',class_index=1,points=[[8,8],[10,10]],stroke_width=1)]
+        self.store.save_draft(self.sid,draft)
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            first=service.submit(self.sid,'train',{})
+            active=service.submit(self.sid,'train',{'force_retrain':True})
+            self.assertEqual(active['id'],first['id']);self.assertEqual(active['reuse_reason'],'active')
+            service.jobs[first['id']]['state']='complete'
+            vid,stage=service.store.stage(self.sid)
+            (stage/'classifier.model').write_bytes(b'model')
+            (stage/'training_inputs.zip').write_bytes((service.root/first['id']/'output'/'training_inputs.zip').read_bytes())
+            # Reconstruct pre-guard sessions from their frozen inputs, not current drafts.
+            service.store.publish(self.sid,vid,stage,dict(classifier='classifier.model',classes=draft['classes'],
+                settings=first['settings'],training_inputs='training_inputs.zip',training_images=first['training_images'],
+                classifier_family=first['classifier_family']),'Existing training')
+            reused=service.submit(self.sid,'train',{'label':'Renamed experiment'})
+            self.assertTrue(reused['reused']);self.assertEqual(reused['version'],vid)
+            self.assertEqual(len(service.jobs),1)
+            forced=service.submit(self.sid,'train',{'force_retrain':True})
+            self.assertTrue(forced['force_retrain']);service.jobs[forced['id']]['state']='complete'
+            changed=service.submit(self.sid,'train',{'settings':{**draft['settings'],'seed':99}})
+            self.assertNotIn('reused',changed)
+            changed_draft=service.store.draft(self.sid);changed_draft['strokes'][0]['points'][0]=[2,1]
+            service.store.save_draft(self.sid,changed_draft)
+            self.assertNotIn('reused',service.submit(self.sid,'train',{}))
+            changed_draft=service.store.draft(self.sid);changed_draft['classes'][0]='New Beta'
+            service.store.save_draft(self.sid,changed_draft)
+            self.assertNotIn('reused',service.submit(self.sid,'train',{}))
+            Image.fromarray(np.zeros((16,16),np.uint8)).save(self.store.folder(self.sid)/'source.tif')
+            self.assertNotIn('reused',service.submit(self.sid,'train',{}))
+
     def test_fiji_without_weka_reports_plugin_setup(self):
         executable=self.root/'Fiji'/'fiji';executable.parent.mkdir();executable.touch()
         self.store.index['runtime']={'executable':str(executable)};self.store.save_index()
