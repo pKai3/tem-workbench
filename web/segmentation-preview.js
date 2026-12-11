@@ -5,6 +5,16 @@
  popup.id='seg-image-preview';popup.popover='manual';popup.setAttribute('role','tooltip');
  popup.append(image,name,note);document.body.append(popup);
  let anchor=null,timer=0,generation=0;
+ const preference='tem-segmentation-prepare-thumbnails',toggles=[...document.querySelectorAll('[data-seg-thumbnail-toggle]')];
+ let thumbnails=window.WorkbenchWorkspace.readRaw(preference)!=='off';
+ function setThumbnails(enabled,persist=false){
+  thumbnails=enabled;document.body.dataset.segThumbnails=enabled?'on':'off';
+  for(const toggle of toggles)toggle.checked=enabled;
+  if(enabled)for(const thumbnail of document.querySelectorAll('.seg-image-thumb'))if(!thumbnail.getAttribute('src'))thumbnail.src=thumbnail.dataset.src;
+  if(persist)window.WorkbenchWorkspace.writeRaw(preference,enabled?'on':'off');
+ }
+ for(const toggle of toggles)toggle.addEventListener('change',()=>setThumbnails(toggle.checked,true));
+ setThumbnails(thumbnails);
  function hide(){clearTimeout(timer);generation++;if(anchor)anchor.removeAttribute('aria-describedby');anchor=null;if(popup.matches(':popover-open'))popup.hidePopover();image.removeAttribute('src')}
  function position(){
   if(!anchor?.isConnected){hide();return}
@@ -32,5 +42,12 @@
  document.addEventListener('pointerdown',hide,true);document.addEventListener('click',hide,true);
  document.addEventListener('keydown',event=>{if(event.key==='Escape')hide()});
  document.addEventListener('scroll',hide,true);window.addEventListener('resize',hide);window.addEventListener('blur',hide);
- window.SegmentationImagePreview={attach(target,image){target.dataset.previewImage=image.id;target.dataset.previewTitle=image.name;target.dataset.previewMetadata=image.width+' × '+image.height+' px';return target}};
+ window.SegmentationImagePreview={attach(target,image){
+  target.dataset.previewImage=image.id;target.dataset.previewTitle=image.name;target.dataset.previewMetadata=image.width+' × '+image.height+' px';
+  const thumbnail=document.createElement('img'),label=document.createElement('span');
+  thumbnail.className='seg-image-thumb';thumbnail.alt='';thumbnail.loading='lazy';thumbnail.decoding='async';thumbnail.width=56;thumbnail.height=44;
+  thumbnail.dataset.src='/api/segmentation/image?study='+encodeURIComponent(image.id);if(thumbnails)thumbnail.src=thumbnail.dataset.src;
+  thumbnail.onerror=()=>{thumbnail.hidden=true};label.textContent=target.textContent;label.className='seg-image-label-text';
+  target.classList.add('seg-image-label');target.replaceChildren(thumbnail,label);return target;
+ }};
 })();
