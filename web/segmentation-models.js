@@ -1,9 +1,11 @@
-/* Group defaults are pinned model versions; training selection is independent. */
+/* Group assignments can follow a family or pin a version; training is independent. */
 (() => {
  'use strict';
  const pathOf=image=>[image.source?.project_id||image.source?.source_id||'',image.study_group||'Ungrouped',image.sample||'Unassigned',image.condition??image.field_label??''].map((v,i)=>i===3&&!v?'Unspecified':v);
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const key=ref=>ref?ref.image+'/'+ref.version:'';
+ const selectionKey=ref=>ref?.follow_latest?'latest:'+ref.family:key(ref);
+ function resolveSelection(selection,catalog=[]){return selection?.follow_latest?catalog.find(f=>f.id===selection.family)?.versions.at(-1)?.ref:selection}
  function trainingBadge(status={}){
   if(status.pending)return{kind:'pending',prefix:'🟡T ',text:'Untrained changes: current annotations do not match a saved training snapshot.'+(status.saved_classifier?' A saved classifier exists, but it does not confirm these edits were trained.':' Train a classifier to use these annotations.')};
   if(status.saved_classifier)return{kind:'trained',prefix:'🟢T ',text:status.trained?'Trained: this image contributed to a saved classifier. No untrained annotation changes are detected.':'Saved classifier: no pending annotation changes are detected. Original imported training inputs are unverified.'};
@@ -15,12 +17,13 @@
    labelText:name+' · v'+number+(i<f.versions.length-1?' (older; latest v'+latestNumber+')':' (latest)')};
  }))}
  function olderVersionNotice(model){return model?.older?'Older classifier — v'+model.number+'; latest is v'+model.total+'.':''}
- function effective(image,assignments){const path=pathOf(image);for(const[level,p]of[['image',[...path,image.id]],['condition',path],['sample',path.slice(0,3)],['study',path.slice(0,2)]]){const ref=assignments[JSON.stringify(p)];if(ref)return{level,ref}}return null}
- if(typeof module==='object')module.exports={pathOf,effective,key,trainingBadge,classifierVersions,olderVersionNotice};
+ function effective(image,assignments,catalog=[]){const path=pathOf(image);for(const[level,p]of[['image',[...path,image.id]],['condition',path],['sample',path.slice(0,3)],['study',path.slice(0,2)]]){const selection=assignments[JSON.stringify(p)];if(selection){const ref=resolveSelection(selection,catalog);return selection.follow_latest?{level,ref,selection}:{level,ref}}}return null}
+ if(typeof module==='object')module.exports={pathOf,effective,key,selectionKey,resolveSelection,trainingBadge,classifierVersions,olderVersionNotice};
  if(typeof document==='undefined')return;
  window.SegmentationModels={trainingBadge,mount({state,flush,api,refresh,openImage,requireFiji,settings,fail}){
   const $=id=>document.getElementById(id),dialog=$('classifier-dialog');
   let selected=new Set(),familyId='',versionKey='',pendingFamily='',pendingJob='',signature='',overrideRows=new Set(),applicationImage='',applicationChoice='assigned';
+  let tableView=localStorage.getItem('tem-segmentation-classifier-view')==='table';
   const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(className)e.className=className;return e};
   const button=(text,action)=>{const e=node('button',text);e.type='button';e.onclick=guard(action);return e};
   const guard=action=>async()=>{try{$('classifier-error').textContent='';await action()}catch(e){$('classifier-error').textContent=e.message;if(!dialog.open)fail(e)}};
@@ -28,6 +31,12 @@
   function images(){const {config,path}=context();return path?config.studies.filter(i=>same(pathOf(i).slice(0,2),path.slice(0,2))):[]}
   function families(){const {config,path}=context();return(config.classifiers||[]).filter(f=>path&&same(f.scope,path.slice(0,2)))}
   function versions(){return classifierVersions(families())}
+  function assignedTo(image){const c=state().config;return effective(image,c.assignments||{},c.classifiers||[])}
+  function assignmentName(assignment){return (assignment.selection?.follow_latest?'Follow latest · ':'Pinned · ')+modelName(assignment.ref)}
+  function assignmentChoices(){return families().flatMap(f=>{
+   const latest=versions().filter(v=>v.family.id===f.id).at(-1),selection={family:f.id,follow_latest:true};
+   return[{selection,label:latest.family.name.replace(/ · saved classifiers$/,'')+' · Follow latest (now v'+latest.number+')'},...versions().filter(v=>v.family.id===f.id).slice().reverse().map(v=>({selection:v.ref,label:'Pinned · '+v.labelText}))];
+  })}
   function modelVersion(ref){return classifierVersions(state().config.classifiers||[]).find(v=>key(v.ref)===key(ref))}
   function versionNotice(ref){return ref?olderVersionNotice(modelVersion(ref))||(!modelVersion(ref)?'Classifier version status unavailable.':''):''}
   function currentModel(){return versions().find(v=>key(v.ref)===versionKey)}
@@ -47,18 +56,18 @@
   function assignmentSelect(image,level,path){
    const {config}=context(),select=node('select'),direct=config.assignments?.[JSON.stringify(path)];
    select.setAttribute('aria-label',level==='image'?'Classifier override for '+image.name:'Classifier for '+path.at(-1));
-   options(select,[['',level==='study'?'No study default':'Inherit from parent'],...versions().map(v=>[key(v.ref),v.labelText])],key(direct));
-   select.onchange=guard(async()=>{const ref=versions().find(v=>key(v.ref)===select.value)?.ref||null;await api('assign',{study:image.id,level,model_ref:ref});await refresh();render(true)});
+   options(select,[['',level==='study'?'No study default':'Inherit from parent'],...assignmentChoices().map(v=>[selectionKey(v.selection),v.label])],selectionKey(direct));
+   select.onchange=guard(async()=>{const ref=assignmentChoices().find(v=>selectionKey(v.selection)===select.value)?.selection||null;try{await api('assign',{study:image.id,level,model_ref:ref});await refresh()}finally{render(true)}});
    return select;
   }
   let reusedItems=[];
   function predictionSummary(counts){return [counts.queued&&counts.queued+' queued',counts.saved&&counts.saved+' existing result'+(counts.saved===1?'':'s')+' reused',counts.active&&counts.active+' already queued / running'].filter(Boolean).join(' · ')}
   async function predictImages(list,overrideRef=null,force=false){
    if(requireFiji())return;
-   const {config}=context(),items=list.map(image=>({image,assignment:overrideRef?{ref:overrideRef}:effective(image,config.assignments||{})}));
+   const {config}=context(),items=list.map(image=>({image,assignment:overrideRef?{ref:resolveSelection(overrideRef,config.classifiers),selection:overrideRef}:assignedTo(image)}));
    if(items.some(x=>!x.assignment))throw new Error('Assign a classifier to every image in this group first.');
    await flush();const counts={queued:0,saved:0,active:0,results:[]};reusedItems=[];
-   try{for(const {image,assignment}of items){const result=await api('run',{study:image.id,action:'predict',model_ref:assignment.ref,force_rerun:force,label:(force?'Forced rerun · ':'')+(modelVersion(assignment.ref)?.shortName||'Classifier application')});counts.results.push(result);if(result.reused){counts[result.reuse_reason]++;if(result.reuse_reason==='saved')reusedItems.push({image,ref:assignment.ref,version:result.version})}else counts.queued++}}
+   try{for(const {image,assignment}of items){const result=await api('run',{study:image.id,action:'predict',model_ref:assignment.selection||assignment.ref,force_rerun:force,label:(force?'Forced rerun · ':'')+(modelVersion(assignment.ref)?.shortName||'Classifier application')});counts.results.push(result);if(result.reused){counts[result.reuse_reason]++;if(result.reuse_reason==='saved')reusedItems.push({image,ref:result.model_ref||assignment.ref,version:result.version})}else counts.queued++}}
    finally{counts.summary=predictionSummary(counts);$('classifier-notice').textContent=counts.summary;$('prediction-notice-text').textContent=counts.summary;$('prediction-notice').hidden=false;$('prediction-force').hidden=!reusedItems.length;$('prediction-view').hidden=!reusedItems.some(x=>x.image.id===context().sid);await refresh()}
    return counts;
   }
@@ -72,14 +81,17 @@
    input.onchange=()=>{for(const i of valid){if(input.checked)selected.add(i.id);else selected.delete(i.id)}renderTree();renderTraining()};return input;
   }
   function renderTree(){
+   $('classifier-view-hierarchy').setAttribute('aria-pressed',String(!tableView));$('classifier-view-table').setAttribute('aria-pressed',String(tableView));
+   if(tableView){renderTable();return}
+   $('classifier-tree-head').replaceChildren(...['Train','Images','Assigned classifier','Saved result / run'].map(label=>{const th=node('th',label);th.scope='col';return th}));
    const {config,path}=context(),list=images(),body=$('classifier-tree-body'),rows=[],trained=new Set(currentModel()?.training_images.map(i=>i.image_id)||[]);
    const groupRow=(members,level,p,depth)=>{
     const tr=node('tr',undefined,'seg-group-row'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
     check.append(trainingCheck(members,p.at(-1)));name.style.paddingLeft=(8+depth*18)+'px';name.append(node('strong',p.at(-1)),node('small',members.length+(members.length===1?' image':' images')));
     assignment.append(assignmentSelect(members[0],level,p));if(config.assignment_origins?.[JSON.stringify(p)]==='automatic')assignment.append(node('small','Automatic first default'));
     const predict=button('Predict '+members.length+(members.length===1?' image':' images'),()=>predictImages(members));predict.title='Apply each image’s assigned classifier to '+p.at(-1);result.append(predict);tr.append(check,name,assignment,result);rows.push(tr);
-    const older=members.filter(i=>modelVersion(effective(i,config.assignments||{})?.ref)?.older);
-    if(older.length){const warning=node('span',older.length+' image'+(older.length===1?' uses':'s use')+' older classifiers','seg-model-warning');warning.title=older.map(i=>i.name+': '+versionNotice(effective(i,config.assignments||{}).ref)).join('\n');result.append(warning);predict.classList.add('seg-older-action')}
+    const older=members.filter(i=>modelVersion(assignedTo(i)?.ref)?.older);
+    if(older.length){const warning=node('span',older.length+' image'+(older.length===1?' uses':'s use')+' older classifiers','seg-model-warning');warning.title=older.map(i=>i.name+': '+versionNotice(assignedTo(i).ref)).join('\n');result.append(warning);predict.classList.add('seg-older-action')}
    };
    if(!list.length){body.replaceChildren();return}
    groupRow(list,'study',path.slice(0,2),0);
@@ -88,7 +100,7 @@
     for(const condition of [...new Set(sampleImages.map(i=>pathOf(i)[3]))].sort()){
      const members=sampleImages.filter(i=>pathOf(i)[3]===condition);groupRow(members,'condition',[...path.slice(0,2),sample,condition],2);
      for(const image of members){
-      const status=config.image_status?.[image.id]||{},a=effective(image,config.assignments||{}),tr=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
+      const status=config.image_status?.[image.id]||{},a=assignedTo(image),tr=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),result=node('td');
       check.append(trainingCheck([image],image.name));name.style.paddingLeft='62px';name.append(button(image.name,async()=>{await openImage(image.id);dialog.close()}));
       name.append(...badges(image));if(trained.has(image.id))name.append(node('small','Used by selected model'));
       if(!eligible(image))name.append(node('small',status.training?.strokes?'Different classes':'No strokes'));
@@ -96,7 +108,7 @@
       if(a?.level==='image'||overrideRows.has(image.id)){
        assignment.append(node('span','Image override','seg-override-badge'),assignmentSelect(image,'image',[...pathOf(image),image.id]));
       }else{
-       assignment.append(node('span',a?modelName(a.ref):'No classifier'),node('small',a?'Inherited from '+a.level:''),button('Override…',()=>{overrideRows.add(image.id);renderTree()}));
+       assignment.append(node('span',a?assignmentName(a):'No classifier'),node('small',a?'Inherited from '+a.level:''),button('Override…',()=>{overrideRows.add(image.id);renderTree()}));
       }
       if(a&&versionNotice(a.ref))assignment.append(node('span',versionNotice(a.ref),'seg-model-warning'));
       if(status.latest_prediction){result.append(node('span',modelName(status.latest_prediction.model_ref)),node('small',status.prediction_needed?'New prediction needed':status.predictions.length+' saved run'+(status.predictions.length===1?'':'s')+(status.latest_prediction.self_trained?' · trained & predicted here':'')));if(status.prediction_needed)result.classList.add('seg-needs-prediction')}
@@ -107,6 +119,22 @@
    }
    body.replaceChildren(...rows);
   }
+  function renderTable(){
+   const {config}=context(),host=$('classifier-tree-body');host.replaceChildren();
+   $('classifier-tree-head').replaceChildren(...['Train','Image','Sample','Condition','Assigned classifier','Training','Saved result'].map(label=>{const th=node('th',label);th.scope='col';return th}));
+   for(const image of images()){
+    const row=node('tr'),check=node('td'),name=node('td'),assignment=node('td'),training=node('td'),result=node('td'),a=assignedTo(image),status=config.image_status?.[image.id]||{};
+    check.append(trainingCheck([image],image.name));name.append(button(image.name,async()=>{await openImage(image.id);dialog.close()}));
+    if(a?.level==='image'||overrideRows.has(image.id))assignment.append(node('small','Image override'),assignmentSelect(image,'image',[...pathOf(image),image.id]));
+    else assignment.append(node('span',a?assignmentName(a):'No classifier'),node('small',a?'From '+a.level:''),button('Override…',()=>{overrideRows.add(image.id);renderTree()}));
+    if(a&&versionNotice(a.ref))assignment.append(node('span',versionNotice(a.ref),'seg-model-warning'));
+    training.append(...badges(image));const trained=versions().filter(v=>v.training_images.some(i=>i.image_id===image.id));
+    const evidence=node('small',trained.length?'Trained '+trained.length+' version'+(trained.length===1?'':'s'):status.training?.saved_classifier?'Imported classifier':status.training?.strokes?'Untrained strokes':'No training');evidence.title=trained.map(v=>v.labelText).join('\n');training.append(evidence);
+    result.append(node('span',status.latest_prediction?modelName(status.latest_prediction.model_ref):'No result'),node('small',status.prediction_needed?'New prediction needed':status.predictions?.length?status.predictions.length+' saved run'+(status.predictions.length===1?'':'s'):''));
+    row.append(check,name,node('td',pathOf(image)[2]),node('td',pathOf(image)[3]),assignment,training,result);host.append(row);
+   }
+  }
+  for(const [id,value]of[['classifier-view-hierarchy',false],['classifier-view-table',true]])$(id).onclick=()=>{tableView=value;localStorage.setItem('tem-segmentation-classifier-view',value?'table':'hierarchy');renderTree()};
   function renderTraining(){
    const {draft,config}=context(),chosen=images().filter(i=>selected.has(i.id)&&eligible(i));selected=new Set(chosen.map(i=>i.id));
    const counts=draft?.classes.map((_,c)=>chosen.reduce((n,i)=>n+(config.image_status[i.id].training.counts[c]||0),0))||[];
@@ -140,10 +168,11 @@
    const c=context(),badgeInfo=c.image?trainingBadge(badgeState(c.image)):null,host=$('image-training-status'),badgeSignature=JSON.stringify(badgeInfo);
    if(host.dataset.status!==badgeSignature){host.dataset.status=badgeSignature;host.replaceChildren(...(c.image?badges(c.image):[]))}
    if(c.image){const option=[...$('study').options].find(o=>o.value===c.sid);if(option){option.textContent=(badgeInfo?.prefix||'')+c.image.name+(c.image.field_label&&c.image.field_label!==c.image.name?' · '+c.image.field_label:'');option.title=badgeInfo?.text||''}} $('classifiers-open').disabled=!c.image;
-   const assigned=c.image?effective(c.image,c.config.assignments||{}):null,status=c.config.image_status?.[c.sid];
+   const assigned=c.image?assignedTo(c.image):null,status=c.config.image_status?.[c.sid];
    if(applicationImage!==c.sid){applicationImage=c.sid;applicationChoice='assigned'}
-   options($('application-classifier'),[['assigned',assigned?'Assigned default · '+modelName(assigned.ref):'Choose a classifier…'],...versions().map(v=>[key(v.ref),v.labelText])],applicationChoice);applicationChoice=$('application-classifier').value;
-   const a=applicationChoice==='assigned'?assigned:{ref:versions().find(v=>key(v.ref)===applicationChoice)?.ref,level:'temporary'};
+   options($('application-classifier'),[['assigned',assigned?'Assigned · '+assignmentName(assigned):'Choose a classifier…'],...assignmentChoices().map(v=>[selectionKey(v.selection),v.label])],applicationChoice);applicationChoice=$('application-classifier').value;
+   const choice=assignmentChoices().find(v=>selectionKey(v.selection)===applicationChoice)?.selection;
+   const a=applicationChoice==='assigned'?assigned:{ref:resolveSelection(choice,c.config.classifiers),selection:choice,level:'temporary'};
    const selectedRef=a?.ref;
    $('application-target').textContent=c.image?c.image.name+' · '+pathOf(c.image).slice(2).join(' / '):'Choose an image';
    $('application-classifier').title=selectedRef?modelVersion(selectedRef)?.label||'':'';
@@ -189,7 +218,7 @@
    if(!job)return;pendingFamily=job.classifier_family.id;pendingJob=job.id;versionKey='';$('classifier-notice').textContent='Training queued. Unused conditions will receive this classifier; existing assignments stay pinned.';await refresh();
   });
   $('application-classifier').onchange=()=>{applicationChoice=$('application-classifier').value;render()};
-  $('predict-assigned').onclick=guard(async()=>{const c=context(),ref=applicationChoice==='assigned'?effective(c.image,c.config.assignments||{})?.ref:versions().find(v=>key(v.ref)===applicationChoice)?.ref;if(!ref)throw new Error('Choose a classifier.');await predictImages([c.image],ref)});
+  $('predict-assigned').onclick=guard(async()=>{const c=context(),a=assignedTo(c.image),ref=applicationChoice==='assigned'?(a?.selection||a?.ref):assignmentChoices().find(v=>selectionKey(v.selection)===applicationChoice)?.selection;if(!ref)throw new Error('Choose a classifier.');await predictImages([c.image],ref)});
   $('classifier-export').onclick=guard(async()=>{const model=currentModel();if(!model)return;const r=await fetch('/api/segmentation/checkpoint?'+new URLSearchParams({study:model.ref.image,version:model.ref.version}));if(!r.ok)throw new Error((await r.json()).error);SegmentationViewer.download((model.family.name+'_'+model.label).replace(/[^\w.-]/g,'_')+'.zip',await r.blob())});
   async function trainCurrent(){
    if(requireFiji())return;await flush();const {sid,draft,image}=context();

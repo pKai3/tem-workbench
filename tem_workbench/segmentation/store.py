@@ -174,6 +174,14 @@ class Store:
                     if not isinstance(value[key], str) or len(value[key]) > 150:
                         raise ValueError('Study, sample, condition and image labels must be text of at most 150 characters.')
                     study[key] = value[key].strip()
+            if 'calibration' in value: study['calibration'] = validate_calibration(value['calibration'])
+            if 'metadata_review' in value:
+                review = value['metadata_review']
+                if not isinstance(review, dict) or len(json.dumps(review, allow_nan=False)) > 100000:
+                    raise ValueError('Invalid image metadata review.')
+                allowed = ('metadata', 'scale_nm', 'bar_px', 'scale_source', 'calibration_basis',
+                           'footer_ocr_text', 'footer_ocr_raw_text', 'scale_ocr_text', 'inspection_version')
+                study['metadata_review'] = {k: copy.deepcopy(review[k]) for k in allowed if k in review}
             atomic_json(self.folder(study_id) / 'study.json', study)
             return study
 

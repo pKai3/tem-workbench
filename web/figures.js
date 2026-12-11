@@ -601,22 +601,7 @@
    const native=slot.source_format==='dm4'||/\.dm4$/i.test(slot.path);
    const metadata=document.createElement('div');metadata.className='fig-acquisition-meta';
    const metadataTitle=document.createElement('h3');metadataTitle.textContent='Acquisition metadata';metadata.append(metadataTitle);
-   for(const [key,label,unit] of [['magnification','Magnification','×'],['voltage_kv','Voltage','kV'],['probe','Probe',''],['working_distance','WD','mm']]){
-    const entry=slot.metadata?.[key],field=document.createElement('label');field.textContent=label+(entry?.unit?` · ${entry.unit}`:unit?` · ${unit}`:'');
-    if(key==='probe'&&entry?.kind)field.textContent=entry.kind==='number'?'Probe No.':'Probe current';
-    const input=document.createElement('input');input.type='number';input.min='0.000001';input.step='any';input.value=entry?.value??'';
-    input.placeholder='Unavailable';input.title=entry?.source||'Not found in the source image';
-    input.onchange=()=>{slot.metadata??={};slot.metadata[key]={value:Number(input.value)>0?Number(input.value):null,
-     unit:entry?.unit||unit,source:'Manual',kind:entry?.kind||(key==='probe'?'number':undefined)};source.textContent='Manual';changed()};
-    const source=document.createElement('small');source.textContent=entry?.reported?`${entry.source} reported ${entry.reported}`:entry?.source||'Not found';
-    field.append(input,source);metadata.append(field);
-   }
-   const dateEntry=slot.metadata?.acquisition_date,dateField=document.createElement('label');dateField.textContent='Acquired';
-   const dateInput=document.createElement('input');dateInput.type='date';dateInput.value=dateEntry?.value||'';
-   dateInput.onchange=()=>{slot.metadata??={};slot.metadata.acquisition_date={value:dateInput.value||null,source:'Manual'};
-    dateSource.textContent='Manual';changed()};
-   const dateSource=document.createElement('small');dateSource.textContent=dateEntry?.source||(native?'Not recorded in DM4':'Not found in footer, TXT or TIFF');
-   dateField.append(dateInput,dateSource);metadata.append(dateField);
+   slot.metadata??={};metadata.append(WorkbenchImageMetadata.fields(slot.metadata,()=>changed(),native));
    const cropOverride=document.createElement('div');cropOverride.className='fig-crop-override';
    const cropChoice=document.createElement('label'),cropCheck=document.createElement('input');cropCheck.type='checkbox';
    cropCheck.checked=typeof slot.crop_metadata==='boolean';
@@ -664,37 +649,7 @@
    const style=document.createElement('select');style.add(new Option('Standard','standard'));
    style.add(new Option('Black plaque','plaque'));style.value=slot.scale_style||'standard';style.disabled=keep;
    style.onchange=()=>{slot.scale_style=style.value;changed()};styleLabel.append(style);metadata.append(styleLabel);
-   const footer=document.createElement('section');footer.className='fig-footer-evidence';
-   const footerHead=document.createElement('div');footerHead.className='fig-footer-head';
-   const footerTitle=document.createElement('strong');footerTitle.textContent='Trimmed metadata bar';
-   const fullSize=document.createElement('button');fullSize.type='button';fullSize.textContent='Full size';
-   fullSize.setAttribute('aria-pressed','false');fullSize.onclick=()=>{
-    const expanded=footer.classList.toggle('expanded');fullSize.textContent=expanded?'Fit width':'Full size';
-    fullSize.setAttribute('aria-pressed',String(expanded));
-   };
-   footerHead.append(footerTitle,fullSize);
-   const footerFrame=document.createElement('div');footerFrame.className='fig-footer-frame';
-   const footerImage=document.createElement('img');footerImage.alt=`Trimmed source metadata bar for ${slot.name||slot.label||'this image'}`;
-   const footerNote=document.createElement('span');footerNote.className='hint';footerNote.textContent='No rows are trimmed at this crop boundary.';
-   footerImage.onerror=()=>{footerImage.hidden=true;footerNote.hidden=false;footerNote.textContent='Metadata bar preview unavailable.'};
-   footerFrame.append(footerImage,footerNote);
-   const updateFooter=()=>{
-    const row=Number(slot.content_height??slot.height),trimmed=Number.isFinite(row)&&row>=1&&row<Number(slot.height);
-    footerTitle.textContent=native?'Trimmed image rows':effectiveCrop()?'Trimmed metadata bar':'Metadata bar retained';
-    footer.hidden=native&&!trimmed;
-    footerImage.hidden=!trimmed;footerNote.hidden=trimmed;fullSize.hidden=!trimmed;
-    if(trimmed)footerImage.src=`/api/figures/footer?path=${encodeURIComponent(slot.path)}&row=${row}`;
-    else footerImage.removeAttribute('src');
-   };
-   const ocrLabel=document.createElement('strong');ocrLabel.textContent='Footer OCR text';
-   const ocrText=document.createElement('pre');ocrText.textContent=slot.footer_ocr_text||'No footer text extracted.';
-   footer.append(footerHead,footerFrame);if(!native)footer.append(ocrLabel,ocrText);metadata.append(footer);updateFooter();
-   if(slot.footer_ocr_raw_text&&slot.footer_ocr_raw_text!==slot.footer_ocr_text){
-    const raw=document.createElement('details');raw.className='fig-ocr-raw';
-    const summary=document.createElement('summary');summary.textContent='Uncorrected OCR';
-    const text=document.createElement('pre');text.textContent=slot.footer_ocr_raw_text;
-    raw.append(summary,text);footer.append(raw);
-   }
+   const footer=WorkbenchImageMetadata.footer(slot,{native,isCropped:effectiveCrop}),updateFooter=footer.update;metadata.append(footer.element);
    sourcePane.append(metadata);
    const sidecarNote=document.createElement('p');sidecarNote.className='hint fig-sidecar-note';
    sidecarNote.textContent=native?'Embedded DM4 metadata · original pixels':slot.metadata_sidecar?`TXT sidecar: ${slot.metadata_sidecar.path.split(/[\\/]/).at(-1)}${slot.metadata_sidecar.checks?.acquired_at?` · acquired ${slot.metadata_sidecar.checks.acquired_at.replace('T',' ')}`:''}`:'No matching TXT sidecar';

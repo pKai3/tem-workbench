@@ -8,7 +8,7 @@ import signal
 from pathlib import Path
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 from datetime import datetime
 import argparse
 import base64
@@ -25,6 +25,7 @@ from importlib import metadata
 import mimetypes
 import time
 import secrets
+import shutil
 import threading
 import traceback
 import uuid
@@ -1037,6 +1038,19 @@ def make_handler(app):
                 if url.path in ('/segmentation', '/segmentation.js', '/segmentation-models.js', '/segmentation-compare.js', '/segmentation-grouping.js', '/segmentation-import.js', '/image-browser.js', '/segmentation-viewer.js', '/segmentation.css'):
                     name = 'segmentation.html' if url.path == '/segmentation' else url.path[1:]
                     self.send((ROOT/'web'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
+                elif url.path in ('/image-metadata.js', '/segmentation-details.js'):
+                    self.send((ROOT/'web'/url.path[1:]).read_bytes(), 'application/javascript')
+                elif url.path == '/api/segmentation/study-archive':
+                    path = app.segmentation.archive_download(query.get('token', [''])[0])
+                    with path.open('rb') as archive:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/zip')
+                        filename = app.segmentation.archive_exports[query['token'][0]]['filename']
+                        self.send_header('Content-Disposition', "attachment; filename=\"study.tem-study.zip\"; filename*=UTF-8''" + quote(filename, safe=''))
+                        self.send_header('Content-Length', str(path.stat().st_size))
+                        self.send_header('Cache-Control', 'no-store')
+                        self.end_headers()
+                        shutil.copyfileobj(archive, self.wfile)
                 elif url.path == '/api/segmentation/status':
                     self.send({**app.segmentation.status(), 'token': app.token,
                                'sources': app.engine.sources, 'files': list(app.engine.file_rows.values())})
@@ -1186,6 +1200,14 @@ def make_handler(app):
                 if self.headers.get('X-TEM-Token') != app.token:
                     self.send({'error': 'Reload the workbench to reconnect.'}, status=403); return
                 size=int(self.headers.get('Content-Length', 0))
+                url = urlparse(self.path)
+                if url.path == '/api/segmentation/import-study':
+                    query = parse_qs(url.query)
+                    if self.headers.get('Content-Type', '').split(';')[0] != 'application/zip':
+                        raise ValueError('Expected a study ZIP upload.')
+                    self.send(app.segmentation.import_study_upload(self.rfile, size,
+                              query.get('project', [''])[0], query.get('name', [''])[0]))
+                    return
                 segmentation_request = self.path.startswith('/api/segmentation/')
                 figure_recipe_request = self.path in ('/api/figures/render', '/api/figures/panel',
                                                      '/api/figures/estimate', '/api/figures/export')

@@ -1,4 +1,4 @@
-"""Classifier versions and explicit, pinned assignments over image groups."""
+"""Classifier versions with pinned or following assignments over image groups."""
 from __future__ import annotations
 
 import copy
@@ -60,13 +60,26 @@ class Classifiers:
     @staticmethod
     def key(path): return json.dumps(path, ensure_ascii=False, separators=(',', ':'))
 
-    def effective(self, image, assignments=None):
+    def assignment_ref(self, selection, catalog=None):
+        if not isinstance(selection, dict): raise ValueError('Choose a classifier.')
+        if 'follow_latest' in selection:
+            if selection['follow_latest'] is not True: raise ValueError('Choose Follow latest or a pinned version.')
+            family = next((f for f in (self.catalog() if catalog is None else catalog)
+                           if f['id'] == selection.get('family')), None)
+            if not family: raise ValueError('This classifier has no available versions.')
+            return copy.deepcopy(family['versions'][-1]['ref'])
+        return {'image': selection.get('image'), 'version': selection.get('version')}
+
+    def effective(self, image, assignments=None, catalog=None):
         assignments = self.store.index.get('classifier_assignments', {}) if assignments is None else assignments
         path = group_path(image)
         for level, scope in [('image', [*path, image['id']]), ('condition', path),
                              ('sample', path[:3]), ('study', path[:2])]:
-            ref = assignments.get(self.key(scope))
-            if ref: return {'level': level, 'ref': copy.deepcopy(ref)}
+            selection = assignments.get(self.key(scope))
+            if selection:
+                result = {'level': level, 'ref': self.assignment_ref(selection, catalog)}
+                if selection.get('follow_latest'): result['selection'] = copy.deepcopy(selection)
+                return result
         return None
 
     def assign(self, sid, level, ref):
@@ -75,11 +88,12 @@ class Classifiers:
         if level not in lengths: raise ValueError('Choose Study, Sample, Condition or Image override.')
         path = [*group_path(image), sid][:lengths[level]]
         if ref:
-            self.resolve(ref)
-            source = self.store.study(ref['image'])
+            resolved = self.assignment_ref(ref)
+            self.resolve(resolved)
+            source = self.store.study(resolved['image'])
             if group_path(source)[:2] != group_path(image)[:2]:
                 raise ValueError('Choose a classifier from this study.')
-            ref = {'image': ref['image'], 'version': ref['version']}
+            ref = {'family': ref['family'], 'follow_latest': True} if ref.get('follow_latest') else resolved
         with self.store.lock:
             assignments = self.store.index.setdefault('classifier_assignments', {})
             if ref: assignments[self.key(path)] = ref
@@ -176,8 +190,8 @@ class Classifiers:
         if not name or len(name) > 150: raise ValueError('Use a classifier name of 1–150 characters.')
         return {'id': uuid.uuid4().hex, 'name': name}
 
-    def image_status(self, image):
-        assigned = self.effective(image)
+    def image_status(self, image, catalog=None):
+        assigned = self.effective(image, catalog=catalog)
         predictions = []
         for vid in image['versions']:
             _, state = self.store.version(image['id'], vid)

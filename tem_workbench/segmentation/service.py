@@ -13,6 +13,7 @@ import time
 import uuid
 import io
 import zipfile
+import tempfile
 
 import numpy as np
 from PIL import Image
@@ -21,6 +22,7 @@ from .store import (Store, FEATURES, atomic_json, read_json, settings, signature
                     safe_file, annotations, digest)
 from .classifiers import Classifiers, group_path
 from .workflows import Workflows
+from .archives import Archives, MAX_BYTES
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -31,6 +33,8 @@ class Segmentation:
         self.store = Store(app.config_path)
         self.workflows = Workflows(self.store)
         self.classifiers = Classifiers(self.store)
+        self.archives = Archives(self.store)
+        self.archive_exports = {}
         self.root = Path(app.config_path).with_name('.tem-segmentation-runtime')
         self.lock = threading.RLock()
         self.jobs = {}
@@ -99,7 +103,7 @@ class Segmentation:
         with self.lock:
             images = self.store.list()
             catalog = self.classifiers.catalog()
-            image_status = {s['id']: self.classifiers.image_status(s) for s in images}
+            image_status = {s['id']: self.classifiers.image_status(s, catalog) for s in images}
             for image in images:
                 draft = self.store.draft(image['id'])
                 image_status[image['id']]['training'] = {
@@ -109,8 +113,8 @@ class Segmentation:
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
-                    'saved_version_actions': True, 'duplicate_run_guards': True,
-                    'study_workflows': self.workflows.records(), 'basic_studies': True,
+                    'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
+                    'study_workflows': self.workflows.records(), 'basic_studies': True, 'study_archives': True,
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
                     'classifiers': catalog,
@@ -136,7 +140,7 @@ class Segmentation:
             if any(w.get('mode') == 'basic' and w.get('model_ref') == ref for w in self.workflows.records()):
                 raise ValueError('This is the Basic study’s current classifier. Train a replacement before deleting it.')
             for path, assigned in self.store.index.get('classifier_assignments', {}).items():
-                if assigned == ref:
+                if self.classifiers.assignment_ref(assigned) == ref:
                     scope = json.loads(path)
                     raise ValueError('This classifier is assigned to ' + ' / '.join(scope[1:4]) +
                                      '. Choose another classifier or inheritance before deleting it.')
@@ -358,10 +362,14 @@ class Segmentation:
                 from tem_workbench.storage.folder_paths import output_folder
                 output = output_folder(self.app.engine.sources, self.app.config['output_root'], source_id=info.get('source_id'))
             else: output = self.app.engine.output_for(file_id)
+            workflow = self.store.index.get('study_workflows', {}).get(Workflows.key(
+                info.get('project_id') or info.get('source_id') or '', body.get('study_group') or 'Ungrouped'), {})
+            if workflow.get('imported'): output = workflow['storage_root']
             study = self.store.create(output, body.get('name') or info['name'],
                                      arr[y:y+ch, x:x+cw].copy(), calibration,
                                      {**info, 'roi': roi}, body.get('classes', ['Class 1', 'Class 2']))
-            return self.store.organize(study['id'], body)
+            study = self.store.organize(study['id'], body)
+            return self.archives.retain_source(study, workflow)
 
     def import_session(self, body):
         if not self.configuration()['available']:
@@ -369,8 +377,11 @@ class Segmentation:
         project = body.get('project_id')
         from tem_workbench.storage.folder_paths import output_folder
         output = output_folder(self.app.engine.sources, self.app.config['output_root'], source_id=project)
+        workflow = self.store.index.get('study_workflows', {}).get(Workflows.key(project, body.get('study_group') or 'Ungrouped'), {})
+        if workflow.get('imported'): output = workflow['storage_root']
         study = self.store.import_checkpoint(output, body['path'], body.get('name', ''), body.get('probabilities') or None, project)
         study = self.store.organize(study['id'], body)
+        study = self.archives.retain_source(study, workflow)
         self.submit(study['id'], 'decode', {'version': study['versions'][-1], 'label': 'Import editable strokes'})
         return study
 
@@ -459,7 +470,9 @@ class Segmentation:
                     raise ValueError('Save a new version or restore the selected version before opening it in Fiji.')
             model_session, model_state = session, state
             model_ref = body.get('model_ref') if action == 'predict' else None
+            model_selection = copy.deepcopy(model_ref) if isinstance(model_ref, dict) and model_ref.get('follow_latest') else None
             if model_ref:
+                model_ref = self.classifiers.assignment_ref(model_ref)
                 model_session, model_state = self.classifiers.resolve(model_ref)
                 if group_path(self.store.study(model_ref['image']))[:2] != group_path(study)[:2]:
                     raise ValueError('Choose a classifier in this study.')
@@ -579,6 +592,11 @@ class Segmentation:
             if model_ref: job['model_ref'] = copy.deepcopy(model_ref)
             elif action in ('predict', 'checkpoint') and model_state and model_state.get('classifier'):
                 job['model_ref'] = model_state.get('model_ref') or {'image': sid, 'version': model_state['id']}
+            if model_selection:
+                job['model_selection'] = model_selection
+                family = next(f for f in self.classifiers.catalog() if f['id'] == model_selection['family'])
+                version = next(v for v in family['versions'] if v['ref'] == model_ref)
+                job['label'] = family['name'] + ' v' + str(version['number'])
             self.jobs[job_id] = job; self._write(job)
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._work, name='fiji-segmentation', daemon=True); self.thread.start()
@@ -643,6 +661,7 @@ class Segmentation:
                              training_inputs='training_inputs.zip', model_training_status='matches saved multi-image training snapshots')
                 state['training_pixel_counts'] = read_json(output / 'training_counts.json')
             if job.get('model_ref'): state['model_ref'] = job['model_ref']
+            if job.get('model_selection'): state['model_selection'] = job['model_selection']
             if job.get('prediction_identity'): state['prediction_identity'] = job['prediction_identity']
             if job.get('force_rerun'): state['force_rerun'] = True
             if job.get('training_identity'): state['training_identity'] = job['training_identity']
@@ -739,8 +758,57 @@ class Segmentation:
                 else: job['cancel'] = True
         if self.thread: self.thread.join(timeout=8)
         if self.process and self.process.poll() is None: self._terminate(self.process)
+        for record in self.archive_exports.values(): record['path'].unlink(missing_ok=True)
+
+    def export_study(self, body):
+        with self.lock:
+            project, name = body.get('project', ''), body.get('name', '')
+            ids = {s['id'] for s in self.store.list() if group_path(s)[:2] == [project, name]}
+            if any(j['state'] in ('queued', 'running', 'editing') and j['study'] in ids for j in self.jobs.values()):
+                raise ValueError('Finish or cancel Fiji work in this study before exporting it.')
+            review = body.get('review', {})
+            if not isinstance(review, dict) or len(json.dumps(review, allow_nan=False)) > 1000000:
+                raise ValueError('Invalid cutoff settings.')
+            review = {k: v for k, v in review.items() if k.partition(':')[0] in ids and
+                      isinstance(v, (int, float)) and 0 <= v <= 100}
+            for token, record in list(self.archive_exports.items()):
+                if record['expires'] < time.time():
+                    record['path'].unlink(missing_ok=True); self.archive_exports.pop(token)
+            with tempfile.NamedTemporaryFile(prefix='tem-study-', suffix='.zip', delete=False) as temp:
+                path = Path(temp.name)
+            try: manifest = self.archives.export(project, name, path, review)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            token = uuid.uuid4().hex
+            self.archive_exports[token] = dict(path=path, filename=name + '.tem-study.zip', expires=time.time() + 3600)
+            return dict(download='/api/segmentation/study-archive?token=' + token,
+                        filename=name + '.tem-study.zip', warnings=manifest['warnings'])
+
+    def archive_download(self, token):
+        with self.lock:
+            record = self.archive_exports.get(token)
+            if not record or record['expires'] < time.time(): raise ValueError('Study download expired. Export it again.')
+            return record['path']
+
+    def import_study_upload(self, stream, size, project, name=''):
+        if not any(s['id'] == project for s in self.app.engine.sources):
+            raise ValueError('Choose an existing destination project.')
+        if not 0 < size <= MAX_BYTES: raise ValueError('Choose a study archive smaller than 32 GB.')
+        with tempfile.TemporaryDirectory(prefix='tem-import-') as temporary:
+            path = Path(temporary) / 'study.zip'
+            with path.open('wb') as temp:
+                remaining = size
+                while remaining:
+                    chunk = stream.read(min(1024 * 1024, remaining))
+                    if not chunk: raise ValueError('Study upload was interrupted.')
+                    temp.write(chunk); remaining -= len(chunk)
+            with self.lock:
+                try: return self.archives.import_study(path, project, name)
+                except zipfile.BadZipFile as exc: raise ValueError('Choose a valid Workbench study ZIP.') from exc
 
     def api(self, action, body):
+        if action == 'export-study': return self.export_study(body)
         if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
         if action == 'promote-basic-study':
             with self.lock:

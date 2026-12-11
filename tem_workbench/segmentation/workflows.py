@@ -58,6 +58,10 @@ class Workflows:
             families = {}; folders = []
             index_before = copy.deepcopy(self.store.index)
             def remap(ref):
+                if isinstance(ref, dict) and ref.get('follow_latest'):
+                    family = ref['family']
+                    if family.startswith('legacy-') and family[7:] in ids: family = 'legacy-' + ids[family[7:]]
+                    return {**ref, 'family': families.get(family, family)}
                 if isinstance(ref, dict) and ref.get('image') in ids: return {**ref, 'image': ids[ref['image']]}
                 return ref
             try:
@@ -90,6 +94,15 @@ class Workflows:
                             mapping[json.dumps(scope, ensure_ascii=False, separators=(',', ':'))] = remap(copy.deepcopy(value))
                 records[key] = dict(project=project, name=destination, mode='advanced', copied_from=name,
                                     created_at=time.time(), model_ref=remap(original.get('model_ref')))
+                if original.get('imported'):
+                    records[key].update(imported=copy.deepcopy(original['imported']), storage_root=original['storage_root'])
+                # Family IDs are all known now, including references to models on later images.
+                for image in images:
+                    for vid in [*image['versions'], *image.get('deleted_versions', {})]:
+                        path = self.store.folder(ids[image['id']]) / 'versions' / vid / 'session.json'
+                        state = read_json(path)
+                        if state.get('model_selection'):
+                            state['model_selection'] = remap(state['model_selection']); atomic_json(path, state)
                 self.store.save_index()
             except Exception:
                 self.store.index = index_before

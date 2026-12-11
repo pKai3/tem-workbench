@@ -223,6 +223,37 @@ class SegmentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'this study'):models.assign(other['id'],'study',a)
         self.assertEqual(group_path(self.store.study(self.sid)),['','Study','A','6k'])
 
+    def test_follow_latest_resolves_new_versions_and_keeps_pinned_overrides(self):
+        models=Classifiers(self.store);first=self.model_fixture()
+        selection={'family':models.catalog()[0]['id'],'follow_latest':True}
+        models.assign(self.sid,'study',selection)
+        self.assertEqual(models.effective(self.store.study(self.sid))['ref'],first)
+        second=self.model_fixture()
+        self.assertEqual(models.effective(self.store.study(self.sid))['ref'],second)
+        self.assertEqual(Classifiers(Store(self.root/'.tem-paths.json')).effective(self.store.study(self.sid))['ref'],second)
+        models.assign(self.sid,'image',first)
+        self.assertEqual(models.effective(self.store.study(self.sid)),{'level':'image','ref':first})
+        models.assign(self.sid,'image',None)
+        self.assertEqual(models.effective(self.store.study(self.sid))['selection'],selection)
+        with self.assertRaises(ValueError):models.assign(self.sid,'study',{'family':selection['family'],'follow_latest':'true'})
+        self.store.organize(self.sid,{'study_group':'Other'})
+        other=self.store.create(self.root,'Target',np.zeros((16,16),np.uint8),self.study['calibration'],{},['Beta','Alpha'])
+        with self.assertRaisesRegex(ValueError,'this study'):models.assign(other['id'],'study',selection)
+
+    def test_follow_latest_prediction_freezes_resolved_version_at_submission(self):
+        first=self.model_fixture();service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        selection={'family':service.classifiers.catalog()[0]['id'],'follow_latest':True}
+        service.classifiers.assign(self.sid,'condition',selection)
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
+            job=service.submit(self.sid,'predict',{'model_ref':selection})
+        second=self.model_fixture()
+        self.assertEqual(job['model_ref'],first)
+        self.assertEqual(job['model_selection'],selection)
+        self.assertEqual(service.classifiers.effective(service.store.study(self.sid))['ref'],second)
+        service.jobs={}
+        with self.assertRaisesRegex(ValueError,'assigned'):service.delete_version(self.sid,second['version'])
+
     def test_changing_assignment_preserves_result_provenance_and_marks_stale(self):
         models=Classifiers(self.store);a,b=self.model_fixture(),self.model_fixture()
         vid,stage=self.store.stage(self.sid)
