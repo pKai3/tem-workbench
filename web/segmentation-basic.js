@@ -3,6 +3,17 @@
  'use strict';
  const refKey=ref=>ref?ref.image+'/'+ref.version:'';
  function latestResults(entries,catalog){const latest=new Set(catalog.map(f=>refKey(f.versions.at(-1)?.ref)));return entries.filter(e=>latest.has(refKey(e.model_ref)))}
+ function imageUses(rows){
+  const uses=new Map();
+  rows.forEach((row,index)=>{
+   for(const [field,role]of [['training_images','training'],['apply_images','apply']])for(const id of row[field]||[]){
+    if(!uses.has(id))uses.set(id,new Map());const families=uses.get(id),key=row.classifier_id||row.id;
+    if(!families.has(key))families.set(key,{rows:new Set(),roles:new Set()});
+    const use=families.get(key);use.rows.add('Row '+(index+1));use.roles.add(role);
+   }
+  });
+  return new Map([...uses].map(([id,families])=>[id,[...families.values()].map(use=>[...use.rows].join(', ')+' · '+[...use.roles].join(' + '))]));
+ }
  function rowState(row,config){
   const images=new Map(config.studies.map(i=>[i.id,i])),training=row.training_images||[],targets=row.apply_images||[];
   const family=config.classifiers.find(f=>f.id===row.classifier_id),model=family?.versions.at(-1);
@@ -20,7 +31,7 @@
   const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train':!matches?'Changes need training':'v'+model.number+' · latest';
   return{family,model,ready,matches,job,missing,applied,status,canApply:Boolean(model&&matches&&!job&&targets.length&&targets.every(id=>images.has(id)))};
  }
- if(typeof module==='object')module.exports={rowState,latestResults};
+ if(typeof module==='object')module.exports={rowState,latestResults,imageUses};
  if(typeof document==='undefined')return;
  window.SegmentationBasic={latestResults,mount({context,api,flush,refresh,openImage,setMode,models,requireFiji,fail}){
   const $=id=>document.getElementById(id);let signature='',focusedRow='',picker=null,busy=false,scope='';
@@ -70,10 +81,20 @@
    renderGuide();if(!basic)return;
    const state=JSON.stringify([c.workflow,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
    $('basic-row-add').disabled=!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · choose → label & train → apply';const body=$('basic-plan-rows');body.replaceChildren();
+   const shared=imageUses(rows());
    for(const [index,row]of rows().entries()){
     const s=rowState(row,c.config),tr=node('tr'),left=node('td'),right=node('td');
     for(const [cell,field]of [[left,'training_images'],[right,'apply_images']]){
-     const chips=node('div',undefined,'seg-basic-chips');for(const id of row[field]){const image=c.config.studies.find(i=>i.id===id);const chip=button(image?.name||'Removed image',()=>field==='training_images'?label(row,id):openImage(id).then(()=>setMode('output')));chip.disabled=!image;if(image)SegmentationImagePreview.attach(chip,image);chips.append(chip)}
+     const chips=node('div',undefined,'seg-basic-chips');for(const id of row[field]){
+      const image=c.config.studies.find(i=>i.id===id),chip=button(image?.name||'Removed image',()=>field==='training_images'?label(row,id):openImage(id).then(()=>setMode('output')));chip.disabled=!image;if(image)SegmentationImagePreview.attach(chip,image);
+      const uses=shared.get(id)||[];if(uses.length>1){
+       const wrapper=node('span',undefined,'seg-basic-image-use'),help=node('span',undefined,'settings-help');
+       const description='Selected for '+uses.length+' classifiers: '+uses.join('; ')+'.';
+       const badge=node('button',uses.length+'×','seg-shared-image-badge'),popup=node('span',description,'settings-help-popup');
+       badge.type='button';badge.setAttribute('aria-label',description);popup.setAttribute('role','tooltip');
+       help.append(badge,popup);wrapper.append(chip,help);chips.append(wrapper);
+      }else chips.append(chip);
+     }
      if(!row[field].length)chips.append(node('span',field==='training_images'?'Choose images to label':'Choose target images','hint'));cell.append(chips);
      const actions=node('div',undefined,'seg-row');const choose=button('Choose images…',()=>openPicker(row,field));choose.disabled=busy||Boolean(s.job);actions.append(choose);
      if(field==='training_images'){

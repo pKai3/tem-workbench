@@ -383,10 +383,23 @@ def prepare_update(root, release, folder, progress=lambda text: None):
         baseline = release_baseline(root, baseline)
     validate_baseline(root, baseline, incoming)
     progress('Checking the updated app and its dependencies…')
-    from workbench_environment import child_environment, python_in, validate_environment_location
+    from workbench_environment import QUICK_CHECK, child_environment, python_in, validate_environment_location
     candidate = folder
-    if any((root / name).read_text(encoding='utf-8') != (stage / name).read_text(encoding='utf-8')
-           for name in ('requirements.txt', 'requirements-desktop.txt')):
+    rebuild = any((root / name).read_text(encoding='utf-8') != (stage / name).read_text(encoding='utf-8')
+                  for name in ('requirements.txt', 'requirements-desktop.txt'))
+    if not rebuild:
+        # A Git pull can advance requirements without updating the launcher's
+        # environment. Check installed versions against the incoming files,
+        # using that environment's Python, before deciding it is safe to reuse.
+        progress('Checking installed packages before reusing the environment…')
+        env = child_environment(folder)
+        env['TEM_ENV_DIR'] = str(folder)
+        try:
+            run_logged([python_in(folder, sys.platform), '-c', QUICK_CHECK, stage, folder], directory, env)
+        except (UpdateError, OSError):
+            rebuild = True
+            progress('The existing environment needs repair; preparing a fresh one…')
+    if rebuild:
         candidate = directory / 'runtime' / 'venv'
         validate_environment_location(candidate, root)
         progress('Preparing new dependencies; the current environment is being kept…')

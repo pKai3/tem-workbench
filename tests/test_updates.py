@@ -324,7 +324,10 @@ class UpdateTests(UpdateFixture):
              patch.object(updates, 'run_logged') as run:
             plan = updates.prepare_update(self.root, {'version': '1.1.0'}, self.folder)
         self.assertEqual(plan['environment'], str(self.folder))
-        self.assertEqual(len(run.call_args_list), 1)
+        self.assertEqual(len(run.call_args_list), 2)
+        probe = run.call_args_list[0].args[0]
+        self.assertEqual(probe, [environment.python_in(self.folder, sys.platform), '-c',
+                                 environment.QUICK_CHECK, Path(plan['stage']), self.folder])
         self.assertEqual(run.call_args.args[0][-1], 'check')
         self.assertEqual(updates.installed_version(self.root), '1.0.0')
         self.assertFalse((self.root / updates.POINTER).exists())
@@ -414,7 +417,7 @@ class UpdateTests(UpdateFixture):
              patch.object(updates, 'run_logged') as run:
             plan = updates.prepare_update(self.root, {'version': '1.1.0'}, self.folder)
             self.assertEqual(plan['environment'], str(self.folder))
-            self.assertEqual(len(run.call_args_list), 1)  # No dependency reinstall for line endings.
+            self.assertEqual(len(run.call_args_list), 2)  # Probe + validation, no reinstall for line endings.
             self.assertEqual(plan['baseline']['files']['app.py']['sha256'], updates.sha256(original))
             updates.apply_update(plan)
             updates.rollback_update(plan)
@@ -457,6 +460,59 @@ class UpdateTests(UpdateFixture):
         self.assertNotEqual(plan['environment'], str(self.folder))
         self.assertEqual([call.args[0][-1] for call in run.call_args_list], ['setup', 'check'])
         self.assertFalse(self.folder.exists())
+
+    def test_matching_requirements_with_stale_environment_build_fresh_environment(self):
+        path = self.base / 'unchanged-requirements.zip'
+        archive(path, self.incoming)
+        self.folder.mkdir()
+        sentinel = self.folder / 'keep-existing-environment'
+        sentinel.write_bytes(b'old packages')
+        for failure in (updates.UpdateError('Missing xraylib and lzokay'),
+                        updates.UpdateError('lzokay 1.0 does not satisfy lzokay>=2.1,<3'),
+                        FileNotFoundError('Environment Python is unavailable')):
+            with self.subTest(failure=str(failure)), \
+                 patch.object(updates, 'update_directory', return_value=self.base / 'prepared'), \
+                 patch.object(updates, 'download_release', side_effect=lambda release, target: shutil.copyfile(path, target)), \
+                 patch.object(updates, 'run_logged', side_effect=[failure, None, None]) as run:
+                plan = updates.prepare_update(self.root, {'version': '1.1.0'}, self.folder)
+            candidate = Path(plan['environment'])
+            self.assertNotEqual(candidate, self.folder)
+            self.assertEqual(plan['previous_environment'], str(self.folder))
+            for name in ('requirements.txt', 'requirements-desktop.txt'):
+                self.assertEqual((self.root / name).read_bytes(), (Path(plan['stage']) / name).read_bytes())
+            probe, setup, check = [call.args for call in run.call_args_list]
+            self.assertEqual(probe[0], [environment.python_in(self.folder, sys.platform), '-c',
+                                        environment.QUICK_CHECK, Path(plan['stage']), self.folder])
+            self.assertEqual([setup[0][-1], check[0][-1]], ['setup', 'check'])
+            self.assertEqual(setup[2]['TEM_ENV_DIR'], str(candidate))
+            self.assertEqual(check[0][0], environment.python_in(candidate, sys.platform))
+            self.assertEqual(sentinel.read_bytes(), b'old packages')
+            self.assertEqual(updates.installed_version(self.root), '1.0.0')
+            self.assertFalse((self.root / updates.POINTER).exists())
+
+    def test_repaired_environment_still_requires_full_validation(self):
+        path = self.base / 'unchanged-requirements.zip'
+        archive(path, self.incoming)
+        with patch.object(updates, 'update_directory', return_value=self.base / 'prepared'), \
+             patch.object(updates, 'download_release', side_effect=lambda release, target: shutil.copyfile(path, target)), \
+             patch.object(updates, 'run_logged', side_effect=[updates.UpdateError('Missing package'), None,
+                                                           updates.UpdateError('Application import failed')]):
+            with self.assertRaisesRegex(updates.UpdateError, 'Application import failed'):
+                updates.prepare_update(self.root, {'version': '1.1.0'}, self.folder)
+        self.assertEqual(updates.installed_version(self.root), '1.0.0')
+        self.assertFalse((self.root / updates.POINTER).exists())
+        self.assertFalse(list((self.base / 'prepared').glob('*/transaction.json')))
+
+    def test_comment_only_dependency_change_builds_fresh_environment(self):
+        path = self.base / 'repair-comment.zip'
+        self.incoming['requirements-desktop.txt'] += b'# Rebuild stale environments after Git pulls.\n'
+        archive(path, self.incoming)
+        with patch.object(updates, 'update_directory', return_value=self.base / 'prepared'), \
+             patch.object(updates, 'download_release', side_effect=lambda release, target: shutil.copyfile(path, target)), \
+             patch.object(updates, 'run_logged') as run:
+            plan = updates.prepare_update(self.root, {'version': '1.1.0'}, self.folder)
+        self.assertNotEqual(plan['environment'], str(self.folder))
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ['setup', 'check'])
 
     def test_failed_dependency_preflight_never_switches_installation(self):
         path = self.base / 'dependencies.zip'

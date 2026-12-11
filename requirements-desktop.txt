@@ -1,3 +1,5 @@
+# One-time repair for environments left behind by Git pulls through v1.0.43:
+# this comment makes older updaters rebuild instead of reusing missing packages.
 -r requirements.txt
 ncempy>=1.16,<2
 h5py>=3.14,<4

@@ -110,3 +110,7 @@ body:not([data-segmentation-mode=train]) #basic-training-guide{display:none!impo
 
 /* Approximately 1.5 cm at the standard CSS pixel scale; keep native aspect ratios. */
 .seg-workspace .seg-image-label{display:inline-flex;align-items:center;gap:8px;text-align:left;max-width:100%}.seg-image-label-text{min-width:0;overflow-wrap:anywhere}.seg-image-thumb{display:block;width:56px;height:44px;flex:none;object-fit:contain;background:#0c1219;border-radius:3px}body[data-seg-thumbnails=off] .seg-image-thumb{display:none}.seg-workspace .seg-thumbnail-toggle{display:inline-flex;align-items:center;flex-direction:row;gap:5px;margin:0;white-space:nowrap}.seg-thumbnail-toggle input{width:auto}.seg-classifier-tree .seg-image-label{white-space:normal}
+
+.seg-basic-image-use{display:inline-flex;align-items:center;gap:4px;max-width:100%}.seg-basic-image-use>.seg-image-label{min-width:0}.seg-workspace .seg-main .seg-shared-image-badge{padding:2px 5px;min-height:0;font-size:11px;line-height:1.4;border-radius:4px;background:#453919;border-color:#8c7335;color:#ffdb8a;white-space:nowrap}.seg-basic-image-use>.settings-help{flex:none}
+
+.seg-basic-table-wrap{overflow:visible}.seg-basic-image-use .settings-help-popup{box-sizing:border-box;width:min(300px,calc(50vw - 40px));overflow-wrap:anywhere}.seg-basic-table td:last-child .seg-basic-image-use .settings-help-popup{left:auto;right:0}
