@@ -28,6 +28,7 @@ from tem_workbench.figures import dm4_source, instrument_metadata
 
 EXTENSIONS = {'.dm4', '.tif', '.tiff', '.png', '.jpg', '.jpeg'}
 INSPECTION_VERSION = 13
+WINDOWS_OCR = RESOURCES / 'tesseract-windows-x64'
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
 MAX_PREVIEW_PIXELS = 16_000_000
@@ -252,6 +253,9 @@ def _sidecar_match(source, text, width, height, content_height, bar_px):
 
 
 def _tesseract_path():
+    bundled = WINDOWS_OCR / 'tesseract.exe'
+    if sys.platform == 'win32' and bundled.is_file():
+        return str(bundled)
     found = shutil.which('tesseract')
     if found:
         return found
@@ -285,10 +289,17 @@ def _ocr_image(image, *, psm=6):
         raise _FooterOCRError('Tesseract was not found. Install it with English language data. See SETUP.md.',
                               status='missing')
     stream = BytesIO()
-    image.convert('RGB').save(stream, format='PNG')
     command = [executable, 'stdin', 'stdout', '-l', 'eng', '--psm', str(psm)]
+    bundled = executable == str(WINDOWS_OCR / 'tesseract.exe')
+    if bundled:
+        # Relative model paths also work from Windows folders with non-ASCII names.
+        command.extend(['--tessdata-dir', 'tessdata'])
+        image.convert('L').save(stream, format='PPM')
+    else:
+        image.convert('RGB').save(stream, format='PNG')
     try:
         result = subprocess.run(command, input=stream.getvalue(), capture_output=True,
+                                cwd=WINDOWS_OCR if bundled else None,
                                 env={**os.environ, 'OMP_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1'},
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 timeout=5, check=False)
@@ -325,9 +336,9 @@ def _read_scale_region(region, *, psm=7, require_candidate=False, read=None):
     if np.median(np.asarray(region)) < 128:
         region = ImageOps.invert(region)
     votes, readings = {}, []
-    # Include two larger readings. At 4× and 6×, the same small µ glyph can
-    # be misread as m twice by the Windows build of Tesseract.
-    for factor in (4, 8, 10):
+    # The 7× and 8× readings preserve the small µ glyph in both the
+    # bundled engine and the standalone Windows build tested on B11-4.
+    for factor in (4, 7, 8):
         focused = region.resize((region.width * factor, region.height * factor), Image.Resampling.BICUBIC)
         text = read(focused, psm=psm)
         readings.append(text)

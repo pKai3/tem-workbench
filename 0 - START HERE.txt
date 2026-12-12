@@ -53,9 +53,9 @@ Fiji settings can use another installation location. SETUP.md has more
 information. Native Windows Fiji execution still needs hardware checking.
 
 PRINTED FOOTER OCR (WINDOWS)
-Install Tesseract 5 for Windows with English language data if you want
-Workbench to read printed scale labels and acquisition settings. See
-Footer OCR on Windows in SETUP.md for the download and verification steps.
+Workbench includes Tesseract and its English model for offline reading of
+printed scale labels and acquisition settings. Keep the full application
+folder together. See Footer OCR on Windows in SETUP.md.
 
 UPDATES
 Use Check for updates in the TEM Workbench launcher.

@@ -327,11 +327,27 @@ class FiguresTests(unittest.TestCase):
                 executable.parent.mkdir(parents=True)
                 executable.touch()
                 with patch.object(creator.sys, 'platform', 'win32'), \
+                     patch.object(creator, 'WINDOWS_OCR', self.root / 'unbundled'), \
                      patch.dict(creator.os.environ, {variable: str(self.root / variable)}, clear=True), \
                      patch.object(creator.shutil, 'which', return_value=None) as which:
                     self.assertEqual(creator._tesseract_path(), str(executable))
                     which.return_value = 'custom-tesseract'
                     self.assertEqual(creator._tesseract_path(), 'custom-tesseract')
+
+    def test_windows_ocr_uses_bundled_engine_and_model_before_path(self):
+        executable = self.root / 'tesseract.exe'
+        executable.touch()
+        with patch.object(creator.sys, 'platform', 'win32'), \
+             patch.object(creator, 'WINDOWS_OCR', self.root), \
+             patch.object(creator.shutil, 'which', return_value='external-tesseract') as which, \
+             patch.object(creator.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], 0, b'2500', b'')) as run:
+            self.assertEqual(creator._ocr_image(Image.new('RGB', (40, 30))), '2500')
+        which.assert_not_called()
+        self.assertEqual(run.call_args.args[0][0], str(executable))
+        self.assertEqual(run.call_args.args[0][-2:], ['--tessdata-dir', 'tessdata'])
+        self.assertEqual(run.call_args.kwargs['cwd'], self.root)
+        self.assertTrue(run.call_args.kwargs['input'].startswith(b'P5\n'))
 
     def test_inspection_distinguishes_missing_failed_and_empty_ocr(self):
         with patch.object(creator, '_tesseract_path', return_value=None), \
@@ -419,7 +435,7 @@ class FiguresTests(unittest.TestCase):
         with patch.object(creator, '_ocr_image', side_effect=['10mm', '10um', '10µm']) as ocr:
             self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
         self.assertEqual([call.args[0].size for call in ocr.call_args_list],
-                         [(200, 80), (400, 160), (500, 200)])
+                         [(200, 80), (350, 140), (400, 160)])
         self.assertTrue(all('whitelist' not in call.kwargs for call in ocr.call_args_list))
         self.assertTrue(all(call.args[0].getpixel((0, 0)) == 255 for call in ocr.call_args_list))
         # True millimetres remain supported when corroborated, never globally
@@ -431,9 +447,11 @@ class FiguresTests(unittest.TestCase):
 
     def test_larger_scale_readings_resolve_windows_micro_symbol_misread(self):
         region = Image.new('L', (50, 20))
-        engine_output = {200: '10mm', 300: '10mm', 400: '10um', 500: '10um'}
-        with patch.object(creator, '_ocr_image', side_effect=lambda image, **_: engine_output[image.width]):
-            self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
+        for readings in ({200: '10mm', 300: '10mm', 350: '10um', 400: '10um', 500: '10um'},
+                         {200: '10”um', 300: '10um', 350: '10um', 400: '10um', 500: '10mm'}):
+            with self.subTest(readings=readings), patch.object(
+                    creator, '_ocr_image', side_effect=lambda image, **_: readings[image.width]):
+                self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
 
     def test_scale_reader_leaves_conflicting_or_uncorroborated_units_unknown(self):
         for readings in [['10mm', '10um', '10nm'], ['10pm', '10pm', '10pm'],
