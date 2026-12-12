@@ -2,6 +2,16 @@
 
 Last updated: 12 December 2026
 
+## Basic training-set names and stable comparison badges — completed locally 12 December 2026
+
+Basic now presents consistently numbered training sets instead of mixing legacy image/classifier names with new row names. **Rename** beside each set in Prepare saves a custom name, which is reused in Train, Output, Compare, chart labels and shared-image help. Renames validate length, reject stale edits and roll back failed saves. They leave classifier IDs, frozen training inputs, saved models and results unchanged; custom names persist across reloads, archives and unchanged-input grouping rebuilds.
+
+Basic review hides classifier version numbers and the version-name/manual-save controls (working strokes still autosave). Current models show **Trained**; results that no longer match the current model show **Needs updating**, without exposing version-selection controls. Advanced keeps its version controls and provenance. Downloads retain exact model/version metadata independently of the simpler display labels. Basic same-image comparison now explains that another training set is required rather than suggesting retraining a hidden historical version.
+
+Compare puts S and warning badges in the title row, with fixed title/subtitle height and truncated long names available in hover text. Badges and their explanation popups do not add rows or shift selectors, cutoff controls, zoom controls or canvases. This is the agreed naming/badge correction only; broader Compare workflow changes remain under discussion.
+
+Verification: 65 focused Python checks pass, including name validation, stale edits, persistence, failed-save rollback and preservation of classifier/results. Focused JavaScript checks cover normalized legacy names, custom names, untrained rows, latest-only outputs and retained viewers. Isolated browser checks confirmed the renamed name in Prepare, Train, Output and Compare, Advanced version controls, and identical measured header/cutoff/canvas positions with and without S, including while its popup is open. Reload for display changes; restart Workbench after Fiji jobs finish to enable saving training-set names. No version bump or release.
+
 ## Prepare, training review and stable Output — completed locally 12 December 2026
 
 Prepare places **Rebuild from groups…** beside its grouping settings. **Continue to Train →** appears at the top right and in the final table row, opposite **+ Add training row**, without the former footer explanation. Ready-to-train rows include their pooled stroke count. Train / Apply classifier actions use adjoining arrows.

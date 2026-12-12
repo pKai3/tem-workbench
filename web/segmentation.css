@@ -188,3 +188,15 @@ body[data-seg-thumbnails=off] .seg-basic-image-use{padding-right:30px}body[data-
 .seg-output-focus #output-grid-panel{visibility:hidden}.seg-output-focus .seg-output-fullscreen{visibility:visible}
 
 .seg-output-slot{min-width:0}
+
+/* Badges share the title row: presence never changes comparison control height. */
+.seg-viewer .seg-comparison-heading{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:22px 18px auto;align-items:center;column-gap:8px}
+.seg-viewer .seg-comparison-heading h3{grid-column:1;grid-row:1;min-width:0;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg-viewer .seg-comparison-heading .seg-panel-model{grid-column:1/-1;grid-row:2;min-width:0;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg-panel-badges{grid-column:2;grid-row:1;display:flex;align-items:center;gap:4px;justify-self:end;height:22px;white-space:nowrap}
+.seg-panel-badges .seg-self-badge,.seg-panel-badges .seg-model-warning{margin:0;padding:1px 6px;line-height:18px;font-size:12px;min-height:0}
+.seg-viewer .seg-comparison-heading .seg-comparison-choice{grid-column:1/-1;grid-row:3;margin:3px 0 0;min-width:0}
+.seg-basic-set-heading{display:flex;align-items:center;gap:8px;margin:0 0 8px;min-height:28px}
+.seg-basic-set-heading strong{min-width:0;overflow-wrap:anywhere}
+.seg-workspace .seg-basic-set-heading button{font-size:11px;padding:3px 7px;min-height:26px}
+.seg-set-rename-dialog{width:min(400px,90vw)}.seg-set-rename-dialog input{width:100%;box-sizing:border-box}.seg-set-rename-dialog .seg-row{justify-content:flex-end;margin-top:12px}

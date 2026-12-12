@@ -654,6 +654,38 @@ class SegmentationTests(unittest.TestCase):
         restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertEqual(restarted.workflows.row(restarted.store.study(self.sid),row['id']),saved)
 
+    def test_basic_set_names_preserve_classifier_and_results(self):
+        service, _, _, _, body = self.rebuild_fixture()
+        row = body['expected_rows'][0]
+        before = copy.deepcopy(service.classifiers.catalog())
+        versions = copy.deepcopy(service.store.study(self.sid)['versions'])
+        legacy = copy.deepcopy(row)
+        legacy['name'] = '1.5Fe_2k'
+        self.assertEqual(service.workflows.named_rows([legacy])[0]['name'], 'Training set 1')
+        saved = service.api('basic-row', dict(project='project', name='Rebuild', row=row['id'],
+            revision=row['revision'], row_name='  Fine structure  '))
+        self.assertEqual(saved['name'], 'Fine structure')
+        self.assertTrue(saved['name_customized'])
+        self.assertEqual(saved['classifier_id'], row['classifier_id'])
+        self.assertEqual(service.classifiers.catalog(), before)
+        self.assertEqual(service.store.study(self.sid)['versions'], versions)
+        self.assertEqual(service.workflows.row(service.store.study(self.sid), row['id']), saved)
+        for value in ['', '   ', 'x' * 151, None]:
+            with self.assertRaisesRegex(ValueError, '1–150'):
+                service.api('basic-row', dict(project='project', name='Rebuild', row=row['id'],
+                    revision=saved['revision'], row_name=value))
+        with self.assertRaisesRegex(ValueError, 'another window'):
+            service.api('basic-row', dict(project='project', name='Rebuild', row=row['id'],
+                revision=row['revision'], row_name='Stale edit'))
+        with patch.object(service.store, 'save_index', side_effect=OSError('disk')):
+            with self.assertRaises(OSError):
+                service.api('basic-row', dict(project='project', name='Rebuild', row=row['id'],
+                    revision=saved['revision'], row_name='Not saved'))
+        self.assertEqual(service.workflows.row(service.store.study(self.sid), row['id']), saved)
+        restarted = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.workflows.row(restarted.store.study(self.sid), row['id']), saved)
+
     def rebuild_fixture(self):
         model=self.prediction_fixture()
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))

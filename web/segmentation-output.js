@@ -1,6 +1,7 @@
 /* Application targets, saved model provenance, and independent mask review. */
 (() => {
  'use strict';
+ const basicNames=typeof module==='object'?require('./segmentation-basic.js'):window.SegmentationBasic;
  const key=r=>r?r.image+'/'+r.version:'';
  function outputCards(config,workflow,images){
   const byId=new Map(images.map(i=>[i.id,i])),cards=new Map();
@@ -14,7 +15,7 @@
    const inputs=model?.training_images?.map(i=>i.image_id)||[];
    const progress=config.jobs?.find(j=>j.study===image.id&&key(j.model_ref)===key(ref)&&['queued','running'].includes(j.state));
    cards.set(id,{id,image,family,model,ref,result,predictions,plannedInputs,progress:progress?progress.state:null,
-    self_applied:result?result.self_applied:inputs.length?inputs.includes(image.id):undefined});
+    displayName:workflow?.mode==='basic'?basicNames.classifierName(workflow,family):null,self_applied:result?result.self_applied:inputs.length?inputs.includes(image.id):undefined});
   }
   if(workflow?.mode==='basic'){
    for(const row of workflow.classifier_rows||[]){
@@ -37,7 +38,7 @@
    if(!groups.has(id)){
     const model=card.family?.versions?.find(v=>key(v.ref)===key(card.ref));
     const inputs=card.result?.training_image_ids?.length?card.result.training_image_ids:model?.training_images?.map(i=>i.image_id)||[];
-    groups.set(id,{id,family:card.family,model,ref:card.ref,trainingIds:inputs.length?inputs:model?.legacy_image?[model.legacy_image]:card.ref?[]:card.plannedInputs||[],cards:[]});
+    groups.set(id,{id,displayName:card.displayName,family:card.family,model,ref:card.ref,trainingIds:inputs.length?inputs:model?.legacy_image?[model.legacy_image]:card.ref?[]:card.plannedInputs||[],cards:[]});
    }
    groups.get(id).cards.push(card);
   }
@@ -76,7 +77,7 @@
   function updateSummary(){
    const rows=reviewRows(plotSet.input.value,plotPhase.input.value,includeSelf),shown=records.filter(r=>(includeSelf||r.card.self_applied!==true)&&(!plotSet.input.value||r.groupId===plotSet.input.value)),pending=shown.filter(r=>r.card.result&&!r.channels),missing=shown.filter(r=>!r.card.result);
    note.textContent=rows.length+' phase measurements · '+missing.length+' need training/application'+(pending.length?' · '+pending.length+' summaries loading':'')+'. Whole-image areas; zoom does not change them.';
-   tbody.replaceChildren();legend.replaceChildren();rows.forEach(({r,channel,cut},i)=>{const row=node('tr'),color=colors[i%colors.length];row.style.color=color;const c=r.card;[c.image.name,r.modelLabel,channel.name,cut+'%',SegmentationViewer.area(channel.hist,cut).toFixed(2)+'%',c.self_applied===true?'S · self-applied':c.self_applied===false?'Not a training image':'? · unknown'].forEach(t=>row.append(node('td',t)));tbody.append(row);const label=node('span',c.image.name+' · '+channel.name+' · '+r.modelLabel);label.style.color=color;legend.append(label)});
+   tbody.replaceChildren();legend.replaceChildren();rows.forEach(({r,channel,cut},i)=>{const row=node('tr'),color=colors[i%colors.length];row.style.color=color;const c=r.card;[c.image.name,r.displayLabel,channel.name,cut+'%',SegmentationViewer.area(channel.hist,cut).toFixed(2)+'%',c.self_applied===true?'S · self-applied':c.self_applied===false?'Not a training image':'? · unknown'].forEach(t=>row.append(node('td',t)));tbody.append(row);const label=node('span',c.image.name+' · '+channel.name+' · '+r.displayLabel);label.style.color=color;legend.append(label)});
    chart.hidden=!rows.length;if(rows.length)SegmentationViewer.renderCutoffChart(chart,rows.map(({r,channel},i)=>({...channel,name:r.card.image.name+' · '+channel.name,color:colors[i%colors.length]})),-1,70,rows.map(x=>x.cut));
    summary.hidden=!records.length;exportButton.disabled=!records.some(r=>r.card.result);if(exportDialog.open)updateExport();
   }
@@ -87,7 +88,7 @@
    try{
     const data=await api('compare',{study:r.card.image.id,versions:[r.card.result.version],channel:phase});
     if(generation!==epoch||id!==r.loadId)return;
-    data.same_image=false;data.selection={...p.selection,cutoffs:[cutoff(r)]};data.versions[0].classifier_label=r.modelLabel;
+    data.same_image=false;data.selection={...p.selection,cutoffs:[cutoff(r)]};data.versions[0].classifier_label=r.modelLabel;data.versions[0].display_classifier_label=r.displayLabel;
     const viewer=await SegmentationViewer.mount(r.view,data,()=>generation===epoch&&id===r.loadId,[],{single:true,onChange:selection=>{if(generation!==epoch||id!==r.loadId)return;const i=r.card.result.classes.indexOf(phase);setCut(r.card.image.id,r.card.result.version,i,selection.cutoff);p.selection=selection.selection;updateSummary()}});
     if(viewer){r.viewer=viewer;r.loaded=true}
    }catch(e){if(generation===epoch&&id===r.loadId)r.view.replaceChildren(node('p',e.message),button('Retry',()=>load(r)))}finally{if(id===r.loadId)r.loading=false}
@@ -110,12 +111,12 @@
   function updateRecord(r,card,basic){
    const stamp=JSON.stringify([card.result?.version,card.ref,card.result?.classes,card.image.pixel_sha256]);
    const changed=r.stamp!==stamp;if(changed){release(r);r.channels=null;r.pendingImage=null;r.stamp=stamp}
-   r.card=card;r.modelLabel=(card.family?.name||'Unknown classifier')+(card.model?' · v'+card.model.number:' · untrained');r.title.textContent=card.image.name;r.modelCaption.textContent=r.modelLabel+(card.model?(key(card.ref)===key(card.family?.versions.at(-1)?.ref)?' · latest':' · older; latest v'+card.family.versions.at(-1).number):'');
+   r.card=card;r.modelLabel=(card.family?.name||'Unknown classifier')+(card.model?' · v'+card.model.number:' · untrained');r.displayLabel=card.displayName||r.modelLabel;r.title.textContent=card.image.name;r.modelCaption.textContent=basic?r.displayLabel:r.modelLabel+(card.model?(key(card.ref)===key(card.family?.versions.at(-1)?.ref)?' · latest':' · older; latest v'+card.family.versions.at(-1).number):'');
    if(r.self!==card.self_applied){r.self=card.self_applied;r.badges.replaceChildren();if(card.self_applied===true)r.badges.append(SegmentationImagePreview.badge('S','Self-applied: this image helped train this classifier. Exclude self-applied results to omit them from summaries and exports.'))}
    if(!basic&&card.predictions.length){if(!r.versions){r.versions=node('select');r.versions.setAttribute('aria-label',card.image.name+' output version');r.versions.onchange=()=>{historical.set(card.id,r.versions.value);render()};r.element.insertBefore(r.versions,r.view)}options(r.versions,[['','Current / assigned classifier'],...card.predictions.slice().reverse().map(p=>[p.version,(card.family?.versions.find(v=>key(v.ref)===key(p.model_ref))?.number?'v'+card.family.versions.find(v=>key(v.ref)===key(p.model_ref)).number+' · ':'')+p.label])]);r.versions.value=historical.get(card.id)||''}
    r.phase.hidden=!card.result;
    if(card.result){const p=preference(r);if(!card.result.classes.includes(p.phase))p.phase=card.result.classes[0];options(r.phaseSelect,card.result.classes.map(c=>[c,c]));r.phaseSelect.value=p.phase;r.phaseSelect.setAttribute('aria-label',card.image.name+' phase');if(changed)r.view.replaceChildren(node('p','Scroll here to review this result.','hint'))}
-   else{if(!r.pendingImage){r.pendingImage=node('img');r.pendingImage.src='/api/segmentation/image?study='+encodeURIComponent(card.image.id);r.pendingImage.alt=card.image.name;r.pendingImage.className='seg-output-image';r.pendingImage.loading='lazy';r.pendingText=node('p');r.view.replaceChildren(r.pendingText,r.pendingImage)}r.pendingText.textContent=card.progress==='running'?'Applying classifier…':card.progress==='queued'?'Application queued…':card.model?'Needs applying · no result from this classifier version.':'Needs training · no classifier yet.'}
+   else{if(!r.pendingImage){r.pendingImage=node('img');r.pendingImage.src='/api/segmentation/image?study='+encodeURIComponent(card.image.id);r.pendingImage.alt=card.image.name;r.pendingImage.className='seg-output-image';r.pendingImage.loading='lazy';r.pendingText=node('p');r.view.replaceChildren(r.pendingText,r.pendingImage)}r.pendingText.textContent=card.progress==='running'?'Applying classifier…':card.progress==='queued'?'Application queued…':card.model?(card.predictions.length?'Needs updating · apply the current classifier.':'Needs applying · no result yet.'):'Needs training · no classifier yet.'}
    return changed&&Boolean(card.result);
   }
   function place(parent,children){children.forEach((child,i)=>{if(parent.children[i]!==child)parent.insertBefore(child,parent.children[i]||null)})}
@@ -130,8 +131,8 @@
    const nextGroups=outputGroups(all),groupIds=new Set(nextGroups.map(g=>g.id)),batch=[];for(const[id,g]of groups)if(!groupIds.has(id)){g.section.remove();groups.delete(id)}
    for(const group of nextGroups){
     let g=groups.get(group.id);if(!g){g={section:node('section',undefined,'seg-output-group'),heading:node('div',undefined,'seg-output-group-heading'),training:node('div',undefined,'seg-output-training'),targetTitle:node('h4'),cards:node('div',undefined,'seg-output-grid')};const columns=node('div',undefined,'seg-output-group-columns'),targets=node('div',undefined,'seg-output-targets');targets.append(g.targetTitle,g.cards);columns.append(g.training,targets);g.section.append(g.heading,columns);groups.set(group.id,g)}
-    const latest=group.family?.versions.at(-1),older=group.model&&key(group.ref)!==key(latest?.ref),label=(group.family?.name||'Unknown classifier')+(group.model?' · v'+group.model.number:' · untrained');g.label=label;
-    const stamp=JSON.stringify([label,older,latest?.number,group.trainingIds,group.trainingIds.map(id=>c.config.studies.find(i=>i.id===id)?.name)]);if(g.stamp!==stamp){g.stamp=stamp;g.section.setAttribute('aria-label',label+' application group');g.heading.replaceChildren(node('h3',label));if(group.model)g.heading.append(node('span',older?'Older · latest v'+latest.number:'Latest',older?'seg-model-warning':'hint'));g.training.replaceChildren(node('h4',group.ref?'Trained on':'Training images'));const inputs=node('div',undefined,'seg-output-inputs');for(const id of group.trainingIds){const image=c.config.studies.find(i=>i.id===id);if(image){const chip=node('span',image.name,'seg-output-input');chip.tabIndex=0;SegmentationImagePreview.attach(chip,image);inputs.append(chip)}else inputs.append(node('span','Unavailable training image','hint'))}if(!group.trainingIds.length)inputs.append(node('span','Training inputs unavailable','hint'));g.training.append(inputs)}
+    const latest=group.family?.versions.at(-1),older=group.model&&key(group.ref)!==key(latest?.ref),label=group.displayName||(group.family?.name||'Unknown classifier')+(group.model?' · v'+group.model.number:' · untrained');g.label=label;
+    const stamp=JSON.stringify([label,older,latest?.number,group.trainingIds,group.trainingIds.map(id=>c.config.studies.find(i=>i.id===id)?.name)]);if(g.stamp!==stamp){g.stamp=stamp;g.section.setAttribute('aria-label',label+' application group');g.heading.replaceChildren(node('h3',label));if(group.model)g.heading.append(node('span',group.displayName?(older?'Needs updating':'Trained'):(older?'Older · latest v'+latest.number:'Latest'),older?'seg-model-warning':'hint'));g.training.replaceChildren(node('h4',group.ref?'Trained on':'Training images'));const inputs=node('div',undefined,'seg-output-inputs');for(const id of group.trainingIds){const image=c.config.studies.find(i=>i.id===id);if(image){const chip=node('span',image.name,'seg-output-input');chip.tabIndex=0;SegmentationImagePreview.attach(chip,image);inputs.append(chip)}else inputs.append(node('span','Unavailable training image','hint'))}if(!group.trainingIds.length)inputs.append(node('span','Training inputs unavailable','hint'));g.training.append(inputs)}
     const children=[];for(const card of group.cards){const r=byId.get(card.id)||createRecord(card);if(updateRecord(r,card,c.workflow?.mode==='basic'))batch.push(r);r.groupId=group.id;r.element.hidden=!includeSelf&&card.self_applied===true;children.push(r.slot);if(r.visible)load(r)}place(g.cards,children);
     const excluded=includeSelf?0:group.cards.filter(c=>c.self_applied===true).length;g.targetTitle.textContent='Applied to · '+group.cards.length+' images'+(excluded?' · '+excluded+' self-applied hidden':'');
    }

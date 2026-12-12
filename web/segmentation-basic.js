@@ -2,6 +2,8 @@
 (() => {
  'use strict';
  const refKey=ref=>ref?ref.image+'/'+ref.version:'';
+ const rowName=(row,index)=>row?.name_customized?row.name:'Training set '+(index+1);
+ function classifierName(workflow,family){const index=workflow?.classifier_rows?.findIndex(r=>(family?.id&&(r.classifier_id===family.id||r.id===family.id)))??-1;return index>=0?rowName(workflow.classifier_rows[index],index):(family?.name||'Unassigned training set').replace(/ · saved classifiers$/,'')}
  const targets=row=>[...new Set([...(row.training_images||[]),...(row.apply_images||[])])];
  const selectTraining=(row,ids)=>({training_images:ids,apply_images:targets(row).filter(id=>!ids.includes(id))});
  function moveImage(row,id,from){
@@ -32,7 +34,7 @@
    for(const [field,role]of [['training_images','training'],['apply_images','apply']])for(const id of row[field]||[]){
     if(!uses.has(id))uses.set(id,new Map());const families=uses.get(id),key=row.classifier_id||row.id;
     if(!families.has(key))families.set(key,{rows:new Set(),roles:new Set()});
-    const use=families.get(key);use.rows.add('Row '+(index+1));use.roles.add(role);
+    const use=families.get(key);use.rows.add(rowName(row,index));use.roles.add(role);
    }
   });
   return new Map([...uses].map(([id,families])=>[id,[...families.values()].map(use=>[...use.rows].join(', ')+' · '+[...use.roles].join(' + '))]));
@@ -51,7 +53,7 @@
   if(matches&&stats[0]?.settings)matches=Object.keys(model.settings).every(k=>JSON.stringify(model.settings[k])===JSON.stringify(stats[0].settings[k]));
   const job=config.jobs.find(j=>['queued','running'].includes(j.state)&&(j.basic_row===row.id||row.classifier_id&&j.classifier_family?.id===row.classifier_id));
   const applied=apply.filter(id=>(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(model?.ref))).length;
-  const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train ('+stats.reduce((n,s)=>n+(s?.strokes||0),0)+' strokes)':!matches?'Changes need training':'v'+model.number+' · latest';
+  const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train ('+stats.reduce((n,s)=>n+(s?.strokes||0),0)+' strokes)':!matches?'Changes need training':'Trained';
   return{family,model,ready,matches,job,missing,applied,status,targets:apply,canApply:Boolean(ready&&model&&matches&&!job&&apply.length&&apply.every(id=>images.has(id)))};
  }
  function planState(rows,config){
@@ -59,9 +61,9 @@
   const reviewable=states.filter(s=>s.ready&&s.model&&s.matches&&!s.job).map(s=>({...s,reviewImages:s.row.training_images.filter(id=>!(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(s.model.ref))&&!config.jobs.some(j=>j.study===id&&refKey(j.model_ref)===refKey(s.model.ref)&&['queued','running'].includes(j.state)))})).filter(s=>s.reviewImages.length);
   return{states,reviewable,trainable:states.filter(s=>s.ready&&!s.matches&&!s.job),applicable:states.filter(s=>s.canApply),total:states.length};
  }
- if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining};
+ if(typeof module==='object')module.exports={rowName,classifierName,rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining};
  if(typeof document==='undefined')return;
- window.SegmentationBasic={latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
+ window.SegmentationBasic={rowName,classifierName,latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
   const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,rebuild=null,busy=false,scope='',navigationEpoch=0;
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
@@ -71,6 +73,11 @@
   const rows=()=>context().workflow?.classifier_rows||[];
   function activeRow(){return rows().find(r=>r.id===focusedRow)||rows().find(r=>r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
+  const renameDialog=node('dialog',undefined,'seg-set-rename-dialog'),renameForm=node('form'),renameTitle=node('h2','Rename training set'),renameLabel=node('label','Training-set name'),renameInput=node('input'),renameError=node('p',undefined,'seg-output-export-error'),renameActions=node('div',undefined,'seg-row');
+  let renameTarget=null;renameTitle.id='seg-set-rename-title';renameDialog.setAttribute('aria-labelledby',renameTitle.id);renameInput.required=true;renameInput.maxLength=150;renameInput.id='seg-set-name';renameLabel.htmlFor=renameInput.id;
+  const renameSave=node('button','Save name'),renameCancel=node('button','Cancel');renameSave.type='submit';renameCancel.type='button';renameCancel.onclick=()=>renameDialog.close();renameActions.append(renameCancel,renameSave);renameForm.append(renameTitle,renameLabel,renameInput,renameError,renameActions);renameDialog.append(renameForm);document.body.append(renameDialog);
+  function renameSet(row,index){renameTarget={row:row.id,revision:row.revision,scope};renameInput.value=rowName(row,index);renameError.textContent='';renameDialog.showModal();renameInput.focus();renameInput.select()}
+  renameForm.onsubmit=async event=>{event.preventDefault();renameSave.disabled=true;try{if(renameTarget.scope!==scope)throw new Error('The study changed. Reopen Rename in the selected study.');if(!context().config.training_set_names)throw new Error('Restart Workbench after Fiji jobs finish to enable training-set renaming.');await update({row:renameTarget.row,revision:renameTarget.revision,row_name:renameInput.value});renameDialog.close();await refresh()}catch(e){renameError.textContent=e.message}finally{renameSave.disabled=false}};
   async function label(row,id){const generation=++navigationEpoch,key=scope;focusedRow=row.id;await flush();if(generation!==navigationEpoch||key!==scope)return;await openImage(id||rowState(row,context().config).missing[0]||row.training_images[0]);if(generation!==navigationEpoch||key!==scope)return;setMode('train');renderGuide()}
   async function trainAll(){
    if(requireFiji()||busy)return;const requestedScope=scope;await flush();await refresh();if(requestedScope!==scope)return;const c=context(),key=scope,plan=planState(rows(),c.config);if(!c.config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable the guided training workflow.');
@@ -79,7 +86,7 @@
    try{
     for(const s of plan.trainable){
      if(scope!==key)break;
-     const result=await api('run',{study:s.row.training_images[0],action:'train',basic_row:s.row.id,training_images:s.row.training_images,label:$('experiment-name').value.trim()||s.row.name,settings:c.config.image_status[s.row.training_images[0]].training.settings});
+     const result=await api('run',{study:s.row.training_images[0],action:'train',basic_row:s.row.id,training_images:s.row.training_images,label:rowName(s.row,rows().findIndex(r=>r.id===s.row.id)),settings:c.config.image_status[s.row.training_images[0]].training.settings});
      result.reused?reused++:queued++;
     }
     for(const s of plan.reviewable)for(const id of s.reviewImages){if(scope!==key)break;await api('run',{study:id,action:'predict',model_ref:s.model.ref,purpose:'training_review',label:'Training review'});previews++}
@@ -157,11 +164,11 @@
   function renderGuide(){
    const c=context(),row=activeRow(),host=$('basic-training-guide');host.hidden=c.workflow?.mode!=='basic'||c.mode!=='train';if(host.hidden)return;
    const plan=planState(rows(),c.config),index=rows().findIndex(r=>r.id===row?.id),ids=row?.training_images||[];
-   const guideKey=JSON.stringify([c.sid,row?.id,plan.states.map(s=>[s.row.id,s.row.training_images,s.status])]);if(guideKey!==guideSignature){guideSignature=guideKey;
+   const guideKey=JSON.stringify([c.sid,row?.id,rows().map((r,i)=>rowName(r,i)),plan.states.map(s=>[s.row.id,s.row.training_images,s.status])]);if(guideKey!==guideSignature){guideSignature=guideKey;
    const label='Training set '+(index+1)+' of '+rows().length+' · Image '+(ids.indexOf(c.sid)+1)+' of '+ids.length;
    host.replaceChildren(node('strong',label));
    const sets=node('select');sets.setAttribute('aria-label','Training set');
-   rows().forEach((r,i)=>{const o=node('option','Set '+(i+1)+' · '+rowState(r,c.config).status);o.value=r.id;o.disabled=!r.training_images.length;sets.append(o)});sets.value=row?.id||'';sets.onchange=guard(()=>labelImage(rows().find(r=>r.id===sets.value)));host.append(sets);
+   rows().forEach((r,i)=>{const o=node('option',rowName(r,i)+' · '+rowState(r,c.config).status);o.value=r.id;o.disabled=!r.training_images.length;sets.append(o)});sets.value=row?.id||'';sets.onchange=guard(()=>labelImage(rows().find(r=>r.id===sets.value)));host.append(sets);
    const next=rows().slice(index+1).find(r=>r.training_images.length);if(next)host.append(button('Next training set →',()=>labelImage(next)));
    host.append(node('span','Training images only · these overlays help refinement, not independent validation.','hint'));
    }
@@ -184,6 +191,7 @@
    const shared=imageUses(rows());
    for(const [index,row]of rows().entries()){
     const s=rowState(row,c.config),tr=node('tr'),left=node('td'),right=node('td');
+    const heading=node('div',undefined,'seg-basic-set-heading'),rename=button('Rename',()=>renameSet(row,index));rename.disabled=busy||Boolean(s.job);rename.setAttribute('aria-label','Rename '+rowName(row,index));heading.append(node('strong',rowName(row,index)),rename);left.append(heading);
     for(const [cell,field]of [[left,'training_images'],[right,'apply_images']]){
      const chips=node('div',undefined,'seg-basic-chips'),ids=field==='apply_images'?row[field].filter(id=>!row.training_images.includes(id)):row[field];for(const id of ids){
       const image=c.config.studies.find(i=>i.id===id),chip=button(image?.name||'Removed image',()=>field==='training_images'?label(row,id):openImage(id).then(()=>setMode('output')));chip.disabled=!image;if(image)SegmentationImagePreview.attach(chip,image);
@@ -201,8 +209,8 @@
      if(field==='training_images'){
       if(!s.model&&!s.job)actions.append(button('Remove row',async()=>{await update({row:row.id,revision:row.revision,remove:true});await refresh()}));
       const group=groups.find(g=>g.images.some(i=>i.id===row.training_images[0])),same=group&&row.training_images.every(id=>group.images.some(i=>i.id===id));
-      cell.append(actions,node('small','Set '+(index+1)+(same?' · '+(group.label||group.sample+' / '+(group.condition||'Unspecified')):'')+' · '+s.status,'seg-basic-row-status'));
-     }else cell.append(actions,node('small',s.model?s.applied+' / '+s.targets.length+' results use v'+s.model.number+' (latest)':'Training images are also applied automatically','seg-basic-row-status'));
+      cell.append(actions,node('small',(same?(group.label||group.sample+' / '+(group.condition||'Unspecified'))+' · ':'')+s.status,'seg-basic-row-status'));
+     }else cell.append(actions,node('small',s.model?s.applied+' / '+s.targets.length+' results current':'Training images are also applied automatically','seg-basic-row-status'));
 
     }
     tr.append(left,right);body.append(tr);

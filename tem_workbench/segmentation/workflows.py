@@ -25,7 +25,7 @@ class Workflows:
 
     def rows(self, record, catalog=None):
         rows = copy.deepcopy(record.get('classifier_rows', []))
-        if record.get('classifier_rows_explicit'): return rows
+        if record.get('classifier_rows_explicit'): return self.named_rows(rows)
         known = {r.get('classifier_id') for r in rows}
         for family in Classifiers(self.store).catalog() if catalog is None else catalog:
             if family['scope'] != [record['project'], record['name']] or family['id'] in known: continue
@@ -40,6 +40,15 @@ class Workflows:
                 if any(self.store.version(image['id'], v)[1].get('model_ref') in refs for v in image['versions']): targets.append(image['id'])
             rows.append(dict(id='model-' + family['id'], name=family['name'], classifier_id=family['id'],
                              training_images=training, apply_images=targets, revision=0))
+        return self.named_rows(rows)
+
+    @staticmethod
+    def named_rows(rows):
+        # Earlier automatic rows inherited classifier/image names. Basic set
+        # names are independent of those immutable saved model records.
+        for index, row in enumerate(rows):
+            if not row.get('name_customized'):
+                row['name'] = 'Training set ' + str(index + 1)
         return rows
 
     def update_row(self, project, name, body):
@@ -59,6 +68,12 @@ class Workflows:
                     raise ValueError('Keep trained rows; their classifiers and results are still in use.')
                 rows.remove(row)
             else:
+                if 'row_name' in body:
+                    value = body['row_name']
+                    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 150:
+                        raise ValueError('Use a training-set name of 1–150 characters.')
+                    row['name'] = value.strip()
+                    row['name_customized'] = True
                 eligible = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name] and not i.get('removed_from_study_at')}
                 for field in ('training_images', 'apply_images'):
                     if field not in body: continue

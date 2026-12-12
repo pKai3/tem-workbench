@@ -18,9 +18,9 @@
    const contextNow=scope(),nextKey=JSON.stringify([contextNow.image?.source.project_id||contextNow.image?.source.source_id,contextNow.image?.study_group]);
    if(nextKey!==studyKey){studyKey=nextKey;$('comparison-mode').value=modes.get(studyKey)||(contextNow.basic?'different':'same');$('comparison-classifier').value='';selection=[]}
    const c=scope(),same=$('comparison-mode').value==='same',count=Number($('comparison-count').value),all=entries();
-   const sig=JSON.stringify([c.sid,same,count,all,c.config.classifiers]);if(!force&&sig===signature)return;signature=sig;
-   const current=$('comparison-classifier').value,rows=same?c.config.classifiers.filter(f=>f.versions.some(v=>all.some(e=>refKey(e.model_ref)===refKey(v.ref)))).map(f=>[f.id,f.name.replace(/ · saved classifiers$/,'')]):[...new Map(all.map(e=>[refKey(e.model_ref),[refKey(e.model_ref),name(e.model_ref)]])).values()];
-   options($('comparison-classifier'),[['',same?'All families':'Any classifier'],...rows],current);$('comparison-classifier-label').firstChild.textContent='Classifier';
+   const sig=JSON.stringify([c.sid,same,count,all,c.config.classifiers,c.workflow?.classifier_rows]);if(!force&&sig===signature)return;signature=sig;
+   const current=$('comparison-classifier').value,rows=same?c.config.classifiers.filter(f=>f.versions.some(v=>all.some(e=>refKey(e.model_ref)===refKey(v.ref)))).map(f=>[f.id,c.basic?SegmentationBasic.classifierName(c.workflow,f):f.name.replace(/ · saved classifiers$/,'')]):[...new Map(all.map(e=>[refKey(e.model_ref),[refKey(e.model_ref),name(e.model_ref)]])).values()];
+   options($('comparison-classifier'),[['',c.basic?'All training sets':same?'All families':'Any classifier'],...rows],current);$('comparison-classifier-label').firstChild.textContent=c.basic?'Training set':'Classifier';
    const available=filtered(),used=new Set();selection=Array.from({length:count},(_,i)=>{
     let entry=available.find(e=>refKey(e)===selection[i]&&!used.has(same?refKey(e):e.image));
     if(!entry)entry=available.slice().reverse().find(e=>!used.has(same?refKey(e):e.image));
@@ -36,7 +36,7 @@
   function renderChannels(){const current=$('compare-class').value;options($('compare-class'),commonClasses(selected()).map(c=>[c,c]),current)}
   for(const id of ['comparison-mode','comparison-count','comparison-classifier'])$(id).onchange=()=>{if(id==='comparison-mode'){modes.set(studyKey,$('comparison-mode').value);$('comparison-classifier').value='';selection=[]}render(true);onChange()};
   $('compare-class').onchange=onChange;
-  async function load(){const items=selected();if(items.length!==Number($('comparison-count').value))throw new Error($('comparison-mode').value==='same'?'Not enough distinct classifier versions for this image. Train another version or compare different images.':'Choose a different image with a saved result for each panel.');if(!$('compare-class').value)throw new Error('These results have no shared phase name to compare.');return api('compare-items',{items:items.map(e=>({image:e.image,version:e.version})),mode:$('comparison-mode').value,channel:$('compare-class').value})}
+  async function load(){const items=selected();if(items.length!==Number($('comparison-count').value))throw new Error($('comparison-mode').value==='same'?(context().basic?'This image needs results from another training set, or choose Different images.':'Not enough distinct classifier versions for this image. Train another version or compare different images.'):'Choose a different image with a saved result for each panel.');if(!$('compare-class').value)throw new Error('These results have no shared phase name to compare.');const data=await api('compare-items',{items:items.map(e=>({image:e.image,version:e.version})),mode:$('comparison-mode').value,channel:$('compare-class').value});if(context().basic)for(const entry of data.entries){entry.display_classifier_label=name(entry.model_ref);entry.display_model_warning=entry.model_warning?'Needs updating':''}return data}
   return{render,load,choices:()=>[...$('comparison-choices').children]};
  }};
 })();

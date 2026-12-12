@@ -85,3 +85,13 @@ assert.deepEqual(merged[0].training_images,['a2','a1','b2']);
 assert.equal(merged[0].reuse,null,'Merged training inputs require training');
 assert.deepEqual(oldSets[0].apply_images,['a3','b1'],'Preview is non-mutating');
 assert.deepEqual(rebuiltRows([{label:'One',images:[{id:'a2'}]},{label:'Rest',images:[{id:'a1'},{id:'a3'}]}],oldSets).map(r=>r.training_images),[['a2'],['a1']]);
+
+const {rowName,classifierName}=require('../web/segmentation-basic.js');
+const naming={classifier_rows:[{id:'first',classifier_id:'old',name:'1.5Fe_2k'},{id:'second',classifier_id:'new',name:'Training set 2'}]};
+assert.equal(classifierName(naming,{id:'old',name:'1.5Fe_2k'}),'Training set 1');
+assert.equal(classifierName(naming,{id:'new'}),'Training set 2');
+assert.equal(classifierName(naming,{id:'second'}),'Training set 2','Untrained sets share the same name');
+naming.classifier_rows[0].name='Low magnification';naming.classifier_rows[0].name_customized=true;
+assert.equal(rowName(naming.classifier_rows[0],0),'Low magnification');
+assert.equal(classifierName(naming,{id:'old',name:'Old model name'}),'Low magnification','Saved model labels do not replace the editable set name');
+assert.equal(classifierName(naming,{id:'retired',name:'Previous model'}),'Previous model');
