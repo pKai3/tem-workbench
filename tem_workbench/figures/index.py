@@ -52,7 +52,7 @@ class FigureMetadataIndex:
                 roots = [Path(path).expanduser().resolve() for path in (folders if folders is not None else [folder])]
                 job['records'] = {path: {key: value for key, value in record.items()
                                          if key in ('sha256', 'metadata', 'metadata_sidecar', 'footer_ocr_text',
-                                                    'footer_ocr_raw_text',
+                                                    'footer_ocr_raw_text', 'ocr_available', 'ocr_status', 'ocr_error',
                                                     'scale_ocr_text',
                                                     'content_height', 'content_height_source', 'pixel_size_nm',
                                                     'pixel_size_source', 'scale_nm', 'inspection_version', 'error')}
@@ -100,7 +100,8 @@ class FigureMetadataIndex:
                 with self.lock:
                     cached = self.records.get(path)
                 if (not force and cached and cached.get('fingerprint') == fingerprint
-                        and not cached.get('error') and cached.get('inspection_version') == creator.INSPECTION_VERSION):
+                        and not cached.get('error') and not cached.get('ocr_error')
+                        and cached.get('inspection_version') == creator.INSPECTION_VERSION):
                     return None
                 found = creator.inspect_image(path, dm_reader=self.dm_reader)
                 return dict(path=path, name=item['name'], sha256=found['sha256'],
@@ -108,6 +109,7 @@ class FigureMetadataIndex:
                             footer_ocr_text=found['footer_ocr_text'],
                             footer_ocr_raw_text=found['footer_ocr_raw_text'],
                             scale_ocr_text=found['scale_ocr_text'], inspection_version=creator.INSPECTION_VERSION,
+                            ocr_available=found['ocr_available'], ocr_status=found['ocr_status'], ocr_error=found['ocr_error'],
                             content_height=found['content_height'], scale_nm=found['scale_nm'],
                             content_height_source=found['content_height_source'],
                             pixel_size_nm=found['pixel_size_nm'], pixel_size_source=found['pixel_size_source'],
@@ -139,6 +141,10 @@ class FigureMetadataIndex:
                                 else:
                                     self.records[item['path']] = record
                                     changed = True
+                                    if record['ocr_error']:
+                                        self.job['failed'] += 1
+                                        if len(self.job['errors']) < 20:
+                                            self.job['errors'].append(f'{item["relative_path"]}: {record["ocr_error"]}')
                         except Exception as error:
                             with self.lock:
                                 self.job['failed'] += 1

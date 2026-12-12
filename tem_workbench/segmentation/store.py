@@ -200,7 +200,8 @@ class Store:
                 if not isinstance(review, dict) or len(json.dumps(review, allow_nan=False)) > 100000:
                     raise ValueError('Invalid image metadata review.')
                 allowed = ('metadata', 'scale_nm', 'bar_px', 'scale_source', 'calibration_basis',
-                           'footer_ocr_text', 'footer_ocr_raw_text', 'scale_ocr_text', 'inspection_version')
+                           'footer_ocr_text', 'footer_ocr_raw_text', 'scale_ocr_text', 'inspection_version',
+                           'ocr_available', 'ocr_status', 'ocr_error')
                 study['metadata_review'] = {k: copy.deepcopy(review[k]) for k in allowed if k in review}
             atomic_json(self.folder(study_id) / 'study.json', study)
             return study
