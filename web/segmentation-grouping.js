@@ -65,7 +65,7 @@
   const states=new Map();let current=null,review=null,reviewBusy=false,previewSignature='';
   const extractors=window.SegmentationImport;
   function state(){const c=context(),key=JSON.stringify(c.selection);if(!states.has(key))states.set(key,{key,scope:c.selection,rules:structuredClone(c.workflow?.grouping_rules||defaults()),revision:c.workflow?.grouping_revision||0,saved:JSON.stringify(c.workflow?.grouping_rules||defaults()),saving:null,error:''});return states.get(key)}
-  function message(){if(!current)return;const dirty=JSON.stringify(current.rules)!==current.saved;$('seg-grouping-status').textContent=current.error|| (current.saving?'Saving grouping…':dirty?'Grouping not saved':'Editable anytime · suggestions leave existing sets unchanged.');$('seg-grouping-retry').hidden=!current.error}
+  function message(){if(!current)return;const dirty=JSON.stringify(current.rules)!==current.saved;$('seg-grouping-status').textContent=current.error|| (current.saving?'Saving grouping…':dirty?'Grouping not saved':'Editable anytime · use Rebuild from groups to update training sets.');$('seg-grouping-retry').hidden=!current.error}
   async function save(s=state()){
    if(s.saving)return s.saving;
    s.error='';s.saving=(async()=>{while(JSON.stringify(s.rules)!==s.saved){

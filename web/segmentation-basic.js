@@ -16,6 +16,15 @@
    return{training_images:[chosen.id],apply_images:g.images.filter(i=>i.id!==chosen.id).map(i=>i.id)};
   });
  }
+ function rebuiltRows(groups,rows,status={}){
+  const selected=[...new Set(rows.flatMap(r=>r.training_images||[]))];
+  return groups.filter(g=>!g.conflict&&g.images.length).map(g=>{
+   const ids=new Set(g.images.map(i=>i.id));let training=selected.filter(id=>ids.has(id));
+   if(!training.length)training=suggestedRows([g],[],status)[0].training_images;
+   const previous=rows.find(r=>JSON.stringify(r.training_images)===JSON.stringify(training));
+   return{label:g.label||g.sample+' · '+g.condition,training_images:training,apply_images:g.images.filter(i=>!training.includes(i.id)).map(i=>i.id),reuse:previous?.classifier_id||null};
+  });
+ }
  function latestResults(entries,catalog){const latest=new Set(catalog.map(f=>refKey(f.versions.at(-1)?.ref)));return entries.filter(e=>latest.has(refKey(e.model_ref)))}
  function imageUses(rows){
   const uses=new Map();
@@ -50,10 +59,10 @@
   const reviewable=states.filter(s=>s.ready&&s.model&&s.matches&&!s.job).map(s=>({...s,reviewImages:s.row.training_images.filter(id=>!(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(s.model.ref))&&!config.jobs.some(j=>j.study===id&&refKey(j.model_ref)===refKey(s.model.ref)&&['queued','running'].includes(j.state)))})).filter(s=>s.reviewImages.length);
   return{states,reviewable,trainable:states.filter(s=>s.ready&&!s.matches&&!s.job),applicable:states.filter(s=>s.canApply),total:states.length};
  }
- if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState,suggestedRows,moveImage,selectTraining};
+ if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining};
  if(typeof document==='undefined')return;
  window.SegmentationBasic={latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
-  const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,busy=false,scope='',navigationEpoch=0;
+  const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,rebuild=null,busy=false,scope='',navigationEpoch=0;
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
   const button=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=guard(fn);return b};
@@ -113,14 +122,23 @@
   $('basic-row-add').onclick=guard(async()=>{const row=await update({});await refresh();render(true);openPicker(row,'training_images')});
   $('basic-build-sets').onclick=guard(async()=>{
    if(busy)return;busy=true;const key=scope;render(true);
-   let added=0;
    try{
     await setup.save();await flush();await refresh();if(scope!==key)return;
-    const c=context(),suggestions=suggestedRows(imageGroups(),rows(),c.config.image_status);
-    for(const suggestion of suggestions){if(scope!==key)break;await update(suggestion);added++}
-    if(scope===key)$('basic-plan-notice').textContent=added+' suggested set'+(added===1?'':'s')+' added. Choose one or more training images, or use the card arrows. Existing sets were kept.';
-   }finally{busy=false;await refresh();render(true)}
+    const c=context(),suggestions=rebuiltRows(imageGroups(),rows(),c.config.image_status);
+    rebuild={scope:key,project:c.workflow.project,name:c.workflow.name,expected_rows:structuredClone(rows()),grouping_revision:c.workflow.grouping_revision||0,rows:suggestions};
+    $('basic-rebuild-summary').textContent=rows().length+' current set'+(rows().length===1?'':'s')+' → '+suggestions.length+' grouped set'+(suggestions.length===1?'':'s')+'. Review the training choices below; you can edit them afterwards.';
+    $('basic-rebuild-error').textContent='';const body=$('basic-rebuild-rows');body.replaceChildren();
+    const names=ids=>ids.map(id=>c.images.find(i=>i.id===id)?.name||id).join(', ');
+    for(const s of suggestions){const tr=node('tr'),training=node('td',names(s.training_images));training.append(node('small',s.reuse?'Keep classifier':'Needs training','hint'));tr.append(node('td',s.label),training,node('td',names(s.apply_images)||'Self only'));body.append(tr)}
+    $('basic-rebuild-confirm').textContent=rows().length?'Rebuild sets':'Create sets';$('basic-rebuild-dialog').showModal();
+   }finally{busy=false;render(true)}
   });
+  $('basic-rebuild-confirm').onclick=async()=>{
+   if(busy||!rebuild)return;busy=true;$('basic-rebuild-confirm').disabled=true;
+   try{if(rebuild.scope!==scope)throw new Error('Study changed. Reopen the rebuild preview.');if(!context().config.rebuild_training_sets)throw new Error('Restart Workbench after Fiji jobs finish to enable rebuilding training sets.');
+    await api('rebuild-training-sets',rebuild);$('basic-rebuild-dialog').close();focusedRow='';guideSignature='';$('basic-plan-notice').textContent=rebuild.rows.length+' training sets rebuilt from groups. Review the training selections, then continue to Train.';rebuild=null;await refresh();
+   }catch(e){$('basic-rebuild-error').textContent=e.message}finally{busy=false;$('basic-rebuild-confirm').disabled=false;render(true)}
+  };
   function renderImported(){
    const c=context(),groups=imageGroups(),sig=JSON.stringify(groups);if(sig===importSignature)return;importSignature=sig;
    const host=$('seg-imported-images');host.replaceChildren();
@@ -160,8 +178,8 @@
    const navigation=navigationImages(),index=navigation.indexOf(c.sid);$('basic-image-prev').disabled=index<=0;$('basic-image-next').disabled=index<0||index>=navigation.length-1;$('basic-image-details').disabled=!c.sid;
    renderGuide();if(!basic)return;
    const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
-   const groups=imageGroups(),suggestions=suggestedRows(groups,rows(),c.config.image_status);
-   $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!suggestions.length;$('basic-build-sets').title=suggestions.length+' unplanned groups · prefers images with strokes; review selections before training';
+   const groups=imageGroups();
+   $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!groups.length;$('basic-build-sets').textContent=rows().length?'Rebuild from groups…':'Create sets from groups…';$('basic-build-sets').title='Preview '+groups.length+' grouped sets, then replace the preparation rows. Saved classifiers and outputs are kept.';
    $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
    const shared=imageUses(rows());
    for(const [index,row]of rows().entries()){

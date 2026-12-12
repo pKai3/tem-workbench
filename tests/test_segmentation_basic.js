@@ -73,3 +73,15 @@ assert.equal(rowState(selfOnly,config).canApply,true,'Training-only sets can app
 assert.deepEqual(rowState(selfOnly,config).targets,['a','b']);
 assert.deepEqual(rowState({...selfOnly,apply_images:['a','c']},config).targets,['a','b','c'],'Self targets are applied once');
 console.log('Import grouping and editable suggestions: replicate names, reviewed metadata, conflicts, preserved plans, multi-image moves and automatic self-application passed.');
+
+const {rebuiltRows}=require('../web/segmentation-basic.js');
+const oldSets=[{id:'old',classifier_id:'model',training_images:['a2','a1'],apply_images:['a3','b1']}];
+const split=[{label:'A',images:[{id:'a1'},{id:'a2'},{id:'a3'}]},{label:'B',images:[{id:'b1'},{id:'b2'}]}];
+const rebuilt=rebuiltRows(split,oldSets,{b2:{training:{strokes:1,counts:[1]}}});
+assert.deepEqual(rebuilt[0],{label:'A',training_images:['a2','a1'],apply_images:['a3'],reuse:'model'},'Keep ordered pooled inputs and reuse their classifier when targets change');
+assert.deepEqual(rebuilt[1],{label:'B',training_images:['b2'],apply_images:['b1'],reuse:null},'A new group prefers an annotated input');
+const merged=rebuiltRows([{label:'All',images:split.flatMap(g=>g.images)}],rebuilt);
+assert.deepEqual(merged[0].training_images,['a2','a1','b2']);
+assert.equal(merged[0].reuse,null,'Merged training inputs require training');
+assert.deepEqual(oldSets[0].apply_images,['a3','b1'],'Preview is non-mutating');
+assert.deepEqual(rebuiltRows([{label:'One',images:[{id:'a2'}]},{label:'Rest',images:[{id:'a1'},{id:'a3'}]}],oldSets).map(r=>r.training_images),[['a2'],['a1']]);

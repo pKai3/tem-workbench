@@ -2,6 +2,14 @@
 
 Last updated: 12 December 2026
 
+## Rebuild preparation from groups — completed locally 12 December 2026
+
+**Create sets from groups… / Rebuild from groups…** replaces the earlier add-only suggestions action. It previews one training row per current group and explicitly applies the replacement. Previously selected training inputs remain selected within each new group, including pooled selections; groups without an existing input prefer an annotated image. The remaining group members become additional application targets. Manual overlaps and targets are replaced by the previewed grouping, while strokes, classifiers and saved results remain untouched. Training selections can be edited after rebuilding.
+
+Exact ordered training selections preserve their row identity and classifier family; changed or merged inputs create a new untrained row. Retired model families remain saved and available in Compare/study archives, but no longer regenerate old preparation rows on refresh. The rebuild saves atomically, rejects stale previews and missing/duplicate/cross-study images, and blocks while Fiji work uses the study. Grouping edits alone continue to update the preview/gallery; the explicit rebuild applies them to the training plan.
+
+Verification: focused JavaScript checks cover splits/merges, preserving pooled input order, annotated fallback and model reuse. Twelve Python checks cover model/result preservation, persistence, retired-row suppression, stale/invalid/busy rejection, rollback and archive round trips. Isolated browser checks cover preview cancellation, splitting one set into two voltage groups, and merging back into one sample group. Research data was not changed. Restart Workbench after Fiji jobs finish, then reload for the new action. No version bump or release.
+
 ## Editable grouping in Prepare, grouped browsing in Import — completed locally 12 December 2026
 
 Basic Prepare owns independent sample/condition grouping choices. Defaults are **sample + magnification + voltage (kV)**; working distance, probe, acquisition date and the editable condition label are optional and initially off. Import retains its complete grouped thumbnail gallery, follows these same rules, and provides **Edit grouping →**. Suggested training sets and image choosers use the same groups. Changing rules or acquisition values does not rearrange existing training sets; suggestions add only unplanned groups. Rules save per study and travel with study exports/imports. This supersedes the fixed sample/condition grouping described below.

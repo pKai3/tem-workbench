@@ -116,7 +116,7 @@ class Segmentation:
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_grouping': True, 'study_archives': True,
+                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True,
                     'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
@@ -851,6 +851,15 @@ class Segmentation:
                 return self.workflows.set_deleted(project, name, action == 'delete-study')
         if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
         if action == 'study-grouping': return self.workflows.update_grouping(body.get('project', ''), body.get('name', ''), body)
+        if action == 'rebuild-training-sets':
+            with self.lock:
+                project, name = body.get('project', ''), body.get('name', '')
+                ids = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name]}
+                if any(j['state'] in ('queued', 'running', 'editing') and
+                        (j.get('study') in ids or j.get('model_ref', {}).get('image') in ids or
+                         any(i['image_id'] in ids for i in j.get('training_images', []))) for j in self.jobs.values()):
+                    raise ValueError('Finish or cancel Fiji jobs using this study before rebuilding its training sets.')
+                return self.workflows.rebuild_rows(project, name, body)
         if action == 'basic-row':
             with self.lock:
                 if body.get('row') and any(j.get('basic_row') == body['row'] and j['state'] in ('queued', 'running') for j in self.jobs.values()):

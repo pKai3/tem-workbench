@@ -25,6 +25,7 @@ class Workflows:
 
     def rows(self, record, catalog=None):
         rows = copy.deepcopy(record.get('classifier_rows', []))
+        if record.get('classifier_rows_explicit'): return rows
         known = {r.get('classifier_id') for r in rows}
         for family in Classifiers(self.store).catalog() if catalog is None else catalog:
             if family['scope'] != [record['project'], record['name']] or family['id'] in known: continue
@@ -73,6 +74,48 @@ class Workflows:
             except Exception:
                 record.clear(); record.update(previous); raise
             return copy.deepcopy(row)
+
+    def rebuild_rows(self, project, name, body):
+        with self.store.lock:
+            key = self.key(project, name)
+            record = self.store.index.get('study_workflows', {}).get(key)
+            if not record or record.get('mode') != 'basic' or key in self.store.index.get('deleted_studies', {}):
+                raise ValueError('Choose an active Basic study.')
+            previous_rows = self.rows(record)
+            if body.get('expected_rows') != previous_rows or body.get('grouping_revision', 0) != record.get('grouping_revision', 0):
+                raise ValueError('The preparation changed. Reopen the rebuild preview.')
+            eligible = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name] and not i.get('removed_from_study_at')}
+            proposed = body.get('rows')
+            if not isinstance(proposed, list) or not proposed or len(proposed) > len(eligible):
+                raise ValueError('Choose at least one group of active images.')
+            rebuilt, included = [], set()
+            for index, proposal in enumerate(proposed):
+                if not isinstance(proposal, dict): raise ValueError('Choose valid training sets.')
+                training, targets = proposal.get('training_images'), proposal.get('apply_images')
+                for ids, limit in ((training, 100), (targets, 250)):
+                    if not isinstance(ids, list) or len(ids) > limit or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)):
+                        raise ValueError('Choose distinct images: at most 100 training and 250 additional images per set.')
+                members = training + targets
+                if not training or len(members) != len(set(members)) or not set(members) <= eligible or included.intersection(members):
+                    raise ValueError('Each active image must appear in exactly one group with at least one training image.')
+                included.update(members)
+                # Unchanged ordered inputs keep the model family and its settings.
+                row = next((copy.deepcopy(r) for r in previous_rows if r['training_images'] == training), None)
+                if row is None:
+                    row = dict(id=uuid.uuid4().hex, name='Training set ' + str(index + 1), revision=0)
+                row.update(training_images=list(training), apply_images=list(targets), revision=row.get('revision', 0) + 1)
+                rebuilt.append(row)
+            if included != eligible:
+                raise ValueError('The image list changed or some images are missing. Reopen the rebuild preview.')
+            previous = copy.deepcopy(record)
+            try:
+                record['classifier_rows'] = rebuilt
+                # Retain old model artifacts without regenerating retired preparation rows.
+                record['classifier_rows_explicit'] = True
+                self.store.save_index()
+            except Exception:
+                record.clear(); record.update(previous); raise
+            return copy.deepcopy(rebuilt)
 
     def row(self, image, row_id):
         record = self.get(image)

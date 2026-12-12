@@ -654,6 +654,53 @@ class SegmentationTests(unittest.TestCase):
         restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertEqual(restarted.workflows.row(restarted.store.study(self.sid),row['id']),saved)
 
+    def rebuild_fixture(self):
+        model=self.prediction_fixture()
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.addCleanup(service.close)
+        service.workflows.create('project','Rebuild')
+        image=service.store.study(self.sid);image['study_group']='Rebuild';image['source']['project_id']='project'
+        atomic_json(service.store.folder(self.sid)/'study.json',image)
+        other=service.store.create(self.root,'Target',np.zeros((20,24),np.uint8),self.study['calibration'],{'project_id':'project'},['Beta','Alpha'])
+        service.store.organize(other['id'],{'study_group':'Rebuild'})
+        record=service.workflows.get(image);rows=service.workflows.rows(record)
+        body=dict(project='project',name='Rebuild',expected_rows=rows,grouping_revision=0,
+                  rows=[dict(training_images=[self.sid],apply_images=[other['id']])])
+        return service,image,other,model,body
+
+    def test_rebuild_training_sets_reuses_models_and_preserves_history(self):
+        service,image,other,model,body=self.rebuild_fixture()
+        files={p:p.read_bytes() for p in service.store.folder(self.sid).rglob('*') if p.is_file()}
+        catalog=service.classifiers.catalog()
+        result=service.api('rebuild-training-sets',body)
+        self.assertEqual(result[0]['classifier_id'],body['expected_rows'][0]['classifier_id'])
+        self.assertEqual(result[0]['id'],body['expected_rows'][0]['id'])
+        body.update(expected_rows=result,rows=[dict(training_images=[self.sid,other['id']],apply_images=[])])
+        merged=service.api('rebuild-training-sets',body)
+        self.assertNotIn('classifier_id',merged[0])
+        self.assertEqual(service.workflows.rows(service.workflows.get(image)),merged,'Old model must not regenerate a retired row')
+        self.assertEqual(service.classifiers.catalog(),catalog)
+        self.assertEqual({p:p.read_bytes() for p in files},files,'Drafts and saved model/results stay byte-identical')
+        restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));self.addCleanup(restarted.close)
+        self.assertEqual(restarted.workflows.rows(restarted.workflows.get(image)),merged)
+
+    def test_rebuild_rejects_stale_partial_and_busy_previews_and_rolls_back(self):
+        service,image,other,model,body=self.rebuild_fixture()
+        original=copy.deepcopy(service.workflows.get(image))
+        invalid=[dict(body,expected_rows=[]),dict(body,grouping_revision=9),dict(body,rows=[]),
+                 dict(body,rows=[dict(training_images=[self.sid],apply_images=[])]),
+                 dict(body,rows=[dict(training_images=[self.sid],apply_images=[self.sid,other['id']])]),
+                 dict(body,rows=[dict(training_images=[self.sid],apply_images=['other-study'])])]
+        for bad in invalid:
+            with self.assertRaises(ValueError):service.api('rebuild-training-sets',bad)
+            self.assertEqual(service.workflows.get(image),original)
+        service.jobs['busy']=dict(state='running',study=other['id'],training_images=[])
+        with self.assertRaisesRegex(ValueError,'Finish or cancel'):service.api('rebuild-training-sets',body)
+        service.jobs.clear()
+        with patch.object(service.store,'save_index',side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):service.api('rebuild-training-sets',body)
+        self.assertEqual(service.workflows.get(image),original)
+
     def test_basic_reused_training_preserves_chosen_targets(self):
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         service.workflows.create('project','Plan')
