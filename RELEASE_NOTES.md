@@ -1,4 +1,4 @@
-# TEM Workbench — next release
+# TEM Workbench 1.0.47
 
 - Reuse trained classifiers across studies from Prepare, with project/study/condition selection and portable classifier export/import. Show Apply classifiers in Prepare only when no row still needs local training.
 - Add **Link phases…** beside Phase in Output and Compare. Adjust separate thresholds while viewing one combined mask and coverage; export the combined mask from the image's View & export controls. Same-image review works with a single trained classifier.
