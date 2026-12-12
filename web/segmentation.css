@@ -143,6 +143,7 @@ body[data-study-mode=basic] #result-controls>label:has(#result-version){display:
 #basic-build-sets{margin-left:auto}#basic-row-add{margin-left:0}
 .seg-imported-group{border-top:1px solid var(--seg-line);padding-top:10px;margin-top:12px}.seg-imported-group h3,.seg-picker-group h3{font-size:13px;margin:0 0 8px;color:var(--seg-muted)}
 .seg-imported-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:8px}.seg-imported-grid .seg-image-thumb{width:112px;height:84px}.seg-imported-grid small{display:block;margin-top:6px;color:var(--seg-muted)}
+.seg-imported-card{display:flex;flex-direction:column;gap:4px;min-width:0}.seg-imported-card>button:first-child{flex:1;width:100%}.seg-imported-card>button:last-child{align-self:flex-end;font-size:12px}
 #basic-images-list .seg-picker-group{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:8px}#basic-images-list .seg-picker-group h3{grid-column:1/-1;margin-top:8px}.seg-picker-group .seg-basic-image-choice:has(input:disabled){opacity:.7}
 .seg-basic-image-use{padding-right:28px}.seg-workspace .seg-card-move{position:absolute;right:4px;bottom:5px;padding:2px 5px;font-size:17px;line-height:1.3;min-height:26px;min-width:26px}.seg-basic-image-use .seg-card-badges{right:7px}
 body[data-seg-thumbnails=off] .seg-basic-image-use{padding-right:30px}body[data-seg-thumbnails=off] .seg-card-move{top:50%;bottom:auto;transform:translateY(-50%)}

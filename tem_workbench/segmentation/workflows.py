@@ -20,7 +20,10 @@ class Workflows:
         deleted = self.store.index.get('deleted_studies', {})
         records = [copy.deepcopy(v) for k, v in self.store.index.get('study_workflows', {}).items() if k not in deleted]
         for record in records:
-            if record.get('mode') == 'basic': record['classifier_rows'] = self.rows(record, catalog)
+            if record.get('mode') == 'basic':
+                rows = self.rows(record, catalog)
+                record['preparation_started'] = 'classifier_rows' in record or bool(rows)
+                record['classifier_rows'] = rows
         return records
 
     def rows(self, record, catalog=None):
@@ -113,6 +116,8 @@ class Workflows:
             if not record or record.get('mode') != 'basic' or key in self.store.index.get('deleted_studies', {}):
                 raise ValueError('Choose an active Basic study.')
             previous_rows = self.rows(record)
+            if body.get('initialize') and ('classifier_rows' in record or previous_rows):
+                raise ValueError('Preparation already started. Refresh to see the current training sets.')
             if body.get('expected_rows') != previous_rows or body.get('grouping_revision', 0) != record.get('grouping_revision', 0):
                 raise ValueError('The preparation changed. Reopen the rebuild preview.')
             eligible = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name] and not i.get('removed_from_study_at')}

@@ -332,6 +332,75 @@ class FiguresTests(unittest.TestCase):
         self.assertEqual(creator._correct_footer_scale(raw, 1000),
                          '1 µm CMM UQ 21/06/2026\nx15,000 15.0kV WD 9.4mm')
         self.assertEqual(creator._correct_footer_scale('a lpm CMM UQ', 1000), '1 µm CMM UQ')
+        self.assertEqual(creator._correct_footer_scale('10mm CMM UQ\nx2,500 WD 9.6mm', 10000),
+                         '10 µm CMM UQ\nx2,500 WD 9.6mm')
+        self.assertEqual(creator._correct_footer_scale('x2,500 WD 9.6mm', 10000),
+                         'Scale label: 10 µm\nx2,500 WD 9.6mm')
+        self.assertEqual(creator._correct_footer_scale('x2,500 WD: 9.6mm', 10000),
+                         'Scale label: 10 µm\nx2,500 WD: 9.6mm')
+
+    def test_scale_reader_requires_complete_length_and_does_not_guess_micro_units(self):
+        for label, expected in [('10µm', 10000), ('10μm', 10000), ('10um', 10000),
+                                ('10mm', 10000000), ('200nm', 200)]:
+            self.assertEqual(creator._printed_scale(label), expected)
+        for label in ['10pm', '10m', 'WD 9.6mm', 'x2,500 WD 9.6mm', 'abc10um',
+                      '0um', '-10um', '1e3um', '1.2.3um', '10um CMM UQ']:
+            with self.subTest(label=label):
+                self.assertIsNone(creator._printed_scale(label))
+
+    def test_scale_reader_checks_multiple_sizes_without_a_unit_whitelist(self):
+        region = Image.new('L', (50, 20), 0)
+        with patch.object(creator, '_ocr_image', side_effect=['10mm', '10um', '10µm']) as ocr:
+            self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
+        self.assertEqual([call.args[0].size for call in ocr.call_args_list],
+                         [(200, 80), (300, 120), (400, 160)])
+        self.assertTrue(all('whitelist' not in call.kwargs for call in ocr.call_args_list))
+        self.assertTrue(all(call.args[0].getpixel((0, 0)) == 255 for call in ocr.call_args_list))
+        # True millimetres remain supported when corroborated, never globally
+        # replaced by micrometres based on microscope type or magnification.
+        with patch.object(creator, '_ocr_image', side_effect=['1mm', '1mm', '1pm']):
+            self.assertEqual(creator._read_scale_region(region), (1000000, '1mm'))
+        with patch.object(creator, '_ocr_image', side_effect=['10pm', '10um', '10µm']):
+            self.assertEqual(creator._read_scale_region(region, require_candidate=True), (10000, '10um'))
+
+    def test_scale_reader_leaves_conflicting_or_uncorroborated_units_unknown(self):
+        for readings in [['10mm', '10um', '10nm'], ['10pm', '10pm', '10pm'],
+                         ['', '10um', ''], ['1um\n2um'] * 3]:
+            with self.subTest(readings=readings), patch.object(creator, '_ocr_image', side_effect=readings):
+                scale, label = creator._read_scale_region(Image.new('L', (50, 20)))
+                self.assertIsNone(scale)
+                self.assertTrue(label)
+
+    def test_disputed_focused_units_do_not_fall_back_to_a_single_footer_reading(self):
+        with Image.open(self.path) as image:
+            ImageDraw.Draw(image).text((275, 270), '10um', fill=255, font=creator._font(14))
+            with patch.object(creator, '_tesseract_path', return_value='fake'), \
+                 patch.object(creator, '_ocr_image', return_value='10mm'), \
+                 patch.object(creator, '_read_scale_region', return_value=(None, '10mm | 10um | 10nm')):
+                text, scale, label = creator._footer_ocr(image, 260, {'x': 210, 'y': 266, 'w': 40, 'h': 8})
+        self.assertEqual(text, '10mm')
+        self.assertIsNone(scale)
+        self.assertIn('10um', label)
+
+    def test_voltage_ocr_correction_is_limited_to_complete_numeric_kv_fields(self):
+        for text, expected in [('5.O0kV', 5), ('20.OOkV', 20), ('0.O5 kV', .05), ('5.00kV', 5)]:
+            with self.subTest(text=text):
+                metadata = creator._acquisition_metadata(self.path, footer_text=text)
+                self.assertEqual(metadata['voltage_kv']['value'], expected)
+                self.assertEqual('note' in metadata['voltage_kv'], 'O' in text)
+        for text in ['O.5kV', '5O.0kV', 'prefix5.0kV', '5.O0', 'O kV', '0.O0kV', '50.0.5kV']:
+            with self.subTest(text=text):
+                self.assertNotIn('voltage_kv', creator._acquisition_metadata(self.path, footer_text=text))
+
+    def test_footer_candidate_score_does_not_count_a_numeric_suffix_of_bad_voltage(self):
+        line = '10pm CMM UQ 5/08/2026\nx2 ,500 5.O0kV BED-C SEM WD 9.6mm'
+        sparse = '10pm CMM UQ\n5/08/2026\nx2 ,500\n5.0kV BED-C\nSEM\nWD 9.6mm'
+        with Image.open(self.path) as image, patch.object(creator, '_tesseract_path', return_value='fake'), \
+             patch.object(creator, '_ocr_image', side_effect=[line, sparse]):
+            text, scale, _ = creator._footer_ocr(image, 260, None)
+        self.assertEqual(text, sparse)
+        self.assertIsNone(scale)
+        self.assertEqual(creator._acquisition_metadata(self.path, footer_text=text)['voltage_kv']['value'], 5)
 
     def test_short_solid_sem_bars_are_detected_in_both_polarities(self):
         for background in (0, 255):

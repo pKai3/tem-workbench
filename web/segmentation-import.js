@@ -30,21 +30,46 @@
   const all=row.study_memberships||images.filter(i=>normal(i.source?.path)===normal(row.path)).map(i=>({id:i.id,study:i.study_group||'Ungrouped',sample:i.sample||'Unassigned',condition:i.condition||'Unspecified',project:i.source?.project_id||i.source?.source_id||'',removed:Boolean(i.removed_from_study_at)}));
   return all.filter(i=>(!project||i.project===project)&&(!study||i.study===study));
  }
- function inferSample(name,metadata={},fallback=''){
-  for(const key of ['sample','sample_name','specimen','specimen_name']){const entry=metadata[key],value=entry?.value??entry;if(typeof value==='string'&&value.trim())return{value:value.trim(),evidence:entry?.source||'Sample metadata'}}
-  const stem=name.replace(/\.[^.]+$/,''),condition=stem.search(/[_\s](?:(?:[x×]\s*)?\d+(?:\.\d+)?\s*(?:[kKmM](?:[x×])?|[x×]|°?C|h(?:rs?)?|min)|as[-_ ]?(?:built|cast|received)|annealed|aged|quenched|stress[-_ ]?relieved)(?=$|[_\s-])/i);
-  if(condition>0)return{value:stem.slice(0,condition).replace(/[_\s-]+$/,''),evidence:'Filename before condition'};
-  const replicate=stem.replace(/(?:[_\s-](?:rep(?:licate)?|field|image|img)[_\s-]*|_)\d+$/i,'');
-  return{value:replicate!==stem?replicate:fallback||stem,evidence:replicate!==stem?'Filename before image number':fallback?'Default sample':'Filename; review sample grouping'};
+ function sampleStem(name){
+  const stem=normal(name).split('/').at(-1).replace(/\.(?:tiff?|png|jpe?g|bmp|dm[34])$/i,''),condition=stem.search(/[_\s-](?:(?:[x×]\s*)?\d+(?:\.\d+)?\s*(?:[kKmM](?:[x×])?|[x×]|°?C|h(?:rs?)?|min)|as[-_ ]?(?:built|cast|received)|annealed|aged|quenched|stress[-_ ]?relieved)(?=$|[_\s-])/i);
+  return{stem,prefix:condition>0?stem.slice(0,condition).replace(/[_\s-]+$/,''):stem,condition:condition>0};
  }
+ const numberedSample=value=>value.match(/^(.+?)([-\s])(\d+)$/);
+ const patternKey=(prefix,separator)=>JSON.stringify([prefix.replace(/\d+/g,'#'),separator]);
+ function samplePatterns(names){
+  const prefixes=new Set(names.map(name=>sampleStem(name).prefix)),cohorts=new Map();
+  for(const prefix of prefixes){const match=numberedSample(prefix);if(!match)continue;const key=JSON.stringify([match[1],match[2]]);if(!cohorts.has(key))cohorts.set(key,{key:patternKey(match[1],match[2]),numbers:new Set()});cohorts.get(key).numbers.add(Number(match[3]))}
+  return{prefixes,repeated:new Set([...cohorts.values()].filter(c=>c.numbers.size>1).map(c=>c.key))};
+ }
+ function sampleSuggestion(name,metadata,fallback,patterns){
+  for(const key of ['sample','sample_name','specimen','specimen_name']){const entry=metadata[key],value=entry?.value??entry;if(typeof value==='string'&&value.trim())return{value:value.trim(),evidence:entry?.source||'Sample metadata'}}
+  const {stem,prefix,condition}=sampleStem(name),replicate=prefix.replace(/(?:[_\s-](?:rep(?:licate)?|field|image|img)[_\s-]*|_)\d+$/i,'');
+  if(replicate!==prefix&&replicate)return{value:replicate,evidence:'Filename before image number'};
+  // A bare hyphen/space number is ambiguous in isolation. Repeated suffixes
+  // establish a replicate pattern; matching specimen IDs inherit that pattern.
+  const candidate=numberedSample(prefix);
+  if(candidate&&/[a-z]/i.test(candidate[1])){
+   if(patterns.repeated.has(patternKey(candidate[1],candidate[2]))||patterns.prefixes.has(candidate[1]))return{value:candidate[1],evidence:'File list: numbered replicates of '+candidate[1]};
+  }
+  return{value:condition?prefix:fallback||stem,evidence:condition?'Filename before condition':fallback?'Default sample':'Filename; review sample grouping'};
+ }
+ function inferSample(name,metadata={},fallback='',names=[]){return sampleSuggestion(name,metadata,fallback,samplePatterns([...names,name]))}
+ const imageFilename=image=>normal(image.source?.path||image.path||image.name).split('/').at(-1);
+ const sampleMetadata=image=>({...image.source?.preparation?.metadata,...image.metadata_review?.metadata,...image.prepared?.inspection?.metadata,...image.metadata});
+ function inferSamples(images,fallback=''){
+  const names=images.map(imageFilename),patterns=samplePatterns(names);
+  return images.map((image,i)=>sampleSuggestion(names[i],sampleMetadata(image),fallback,patterns));
+ }
+ function completedImport(review,stopping){return !stopping&&review.some(r=>r.done)&&review.every(r=>!r.error&&(!r.checked||r.done))}
  function samplePlan(rows,existing){const names=[...new Set(rows.filter(r=>r.checked&&r.prepared&&!r.done).map(r=>(r.sample||'').trim()).filter(Boolean))];return{created:names.filter(n=>!existing.includes(n)),existing:names.filter(n=>existing.includes(n))}}
  function groupImages(images){
   const groups=new Map(),order=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
-  for(const image of images){
+  const suggestions=inferSamples(images);
+  for(const [index,image] of images.entries()){
    const metadata={...image.source?.preparation?.metadata,...image.metadata_review?.metadata};
    let name=normal(image.source?.path).split('/').at(-1)||image.name||'';
    if(!/\.(?:tiff?|png|jpe?g|bmp|dm[34])$/i.test(name))name+='.tif';
-   const sample=image.sample?.trim()||inferSample(name,metadata).value||'Unassigned';
+   const sample=image.sample?.trim()||suggestions[index].value||'Unassigned';
    const inferred=inferCondition(name,metadata),condition=image.condition?.trim()||inferred.value;
    const conflict=!image.condition?.trim()&&inferred.conflict;
    // Conflicting evidence stays visible and is never silently pooled into a set.
@@ -54,9 +79,9 @@
   }
   return [...groups.values()].sort((a,b)=>order(a.sample,b.sample)||order(a.condition,b.condition)).map(g=>({...g,images:g.images.sort((a,b)=>order(a.name,b.name)||order(a.id,b.id))}));
  }
- if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,samplePlan,memberships,groupImages};
+ if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,inferSamples,samplePlan,memberships,groupImages,completedImport};
  if(typeof document==='undefined')return;
- window.SegmentationImport={groupImages,inferSample,inferCondition,mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
+ window.SegmentationImport={groupImages,inferSample,inferSamples,inferCondition,mount({api,context,onCatalog,onPick,refresh,openImported,fail}){
   const $=id=>document.getElementById(id),dialog=$('seg-image-browser');
   const samplePicker=SegmentationGrouping.mount($('seg-folder-sample'),()=>({images:context().images||[],project:context().project,study:$('seg-folder-study').value}));
   $('seg-folder-study').addEventListener('input',()=>samplePicker.refresh());
@@ -104,7 +129,7 @@
   }
   async function open(nextMode='single'){
    mode=nextMode;review=[];selected.clear();$('seg-image-browser-title').textContent=mode==='folder'?'Add folder as sample':mode==='batch'?'Add images to study':'Choose image';$('seg-folder-options').hidden=mode==='single';$('seg-browser-selection').hidden=mode==='single';$('seg-folder-review').hidden=true;
-   const c=context();dialog.classList.toggle('seg-basic-import',Boolean(c.basic));$('seg-folder-study').value=c.study_group||'';$('seg-folder-sample').value=c.sample||'';samplePicker.refresh();$('seg-folder-condition').value=c.condition||'';$('seg-folder-classes').value=(c.classes||['Class 1','Class 2']).join(', ');$('seg-folder-conditions').checked=mode==='folder';$('seg-folder-conditions').parentElement.hidden=mode!=='folder';
+   const c=context();dialog.classList.toggle('seg-basic-import',Boolean(c.basic));$('seg-folder-study').value=c.study_group||'';$('seg-folder-sample').value=mode==='batch'&&c.basic?'':c.sample||'';samplePicker.refresh();$('seg-folder-condition').value=c.condition||'';$('seg-folder-classes').value=(c.classes||['Class 1','Class 2']).join(', ');$('seg-folder-conditions').checked=mode==='folder';$('seg-folder-conditions').parentElement.hidden=mode!=='folder';
    $('seg-browser-search').value='';$('seg-browser-type').value='';$('seg-import-error').textContent='';$('seg-import-open').hidden=true;dialog.showModal();await scan();
   }
   function cropValue(row){return row.crop.value.split(/[\s,]+/).filter(Boolean).map(Number)}
@@ -112,7 +137,7 @@
    const body=$('seg-import-rows');body.replaceChildren();
    for(const row of review){
     const tr=node('tr'),choice=node('td'),name=node('td'),sample=node('td'),condition=node('td'),crop=node('td'),scale=node('td'),status=node('td');
-    const check=node('input');check.type='checkbox';check.checked=row.checked;check.disabled=busy||!row.prepared||row.done;check.setAttribute('aria-label','Import '+row.name);check.onchange=()=>{row.checked=check.checked;controls();sampleSummary()};choice.append(check);
+    const check=node('input');check.type='checkbox';check.checked=row.checked;check.disabled=busy||!row.prepared||row.done;check.setAttribute('aria-label','Import '+row.name);check.onchange=()=>{row.checked=check.checked;for(const item of review)suggestSample(item);previewRows()};choice.append(check);
     const preview=node('div');preview.className='seg-import-preview';const url=WorkbenchImageBrowser.previewUrl(row);if(url){const image=node('img');image.src=url;image.alt='';preview.append(image)}name.append(preview,node('strong',row.name));
     const sampleLabel=node('label'),sampleText=node('span','Sample for '+row.name);sampleText.className='seg-sr-only';const sampleInput=node('input');sampleInput.id='seg-import-sample-'+review.indexOf(row);sampleInput.value=row.sample||'';sampleLabel.append(sampleText,sampleInput);sample.append(sampleLabel);
     const picker=SegmentationGrouping.mount(sampleInput,()=>({images:[...(context().images||[]),...review.map(r=>({source:{project_id:context().project},study_group:$('seg-folder-study').value,sample:r.sample}))],project:context().project,study:$('seg-folder-study').value}));picker.refresh();picker.setDisabled(busy||row.done);sampleInput.setAttribute('aria-label','New sample for '+row.name);
@@ -138,7 +163,7 @@
    $('seg-sample-summary').textContent=parts.join(' · ')||'No images selected for import.';
    for(const row of review)if(row.sampleNote){const name=(row.sample||'').trim();row.sampleNote.textContent=!name?'Choose a sample':existing.includes(name)?'Existing sample':'New sample group';row.sampleNote.className=!existing.includes(name)?'seg-condition-conflict':'';row.sampleNote.title=row.sampleSuggestion?.evidence||'Reviewed sample name'}
   }
-  function suggestSample(row){if(row.done||row.sampleEdited)return;row.sampleSuggestion=$('seg-sample-infer').checked?inferSample(row.name,row.prepared?.inspection.metadata||{},$('seg-folder-sample').value):{value:$('seg-folder-sample').value,evidence:'Default sample'};row.sample=row.sampleSuggestion.value}
+  function suggestSample(row){if(row.done||row.sampleEdited)return;const names=review.filter(r=>r.checked||r.done).map(imageFilename);row.sampleSuggestion=$('seg-sample-infer').checked?inferSample(row.name,row.prepared?.inspection.metadata||{},$('seg-folder-sample').value,names):{value:$('seg-folder-sample').value,evidence:'Default sample'};row.sample=row.sampleSuggestion.value}
   async function reviewFolder(){
    const c=context();if(!$('seg-folder-study').value.trim())throw new Error('Enter a study name for these images.');
    if(selected.size>250)throw new Error('Import up to 250 images at a time.');
@@ -166,6 +191,7 @@
      processed++;
      previewRows();
     }}finally{busy=false;await refresh();const catalog=await api('images',{project:c.project});files=catalog.images;onCatalog(catalog);render();previewRows();const done=review.filter(r=>r.done);$('seg-import-open').hidden=!done.length;$('seg-import-progress').value=requests.length?processed/requests.length:0;$('seg-import-status').textContent=(stopping?'Stopped · ':'')+done.length+' images ready · '+review.filter(r=>r.error).length+' errors. Completed images are kept; retry skips completed rows.'}
+   if(completedImport(review,stopping)){await openImported(review.find(r=>r.done).done);dialog.close()}
   }
   $('seg-browser-folder').onchange=$('seg-browser-subfolders').onchange=changeFolder;
   $('seg-browser-search').oninput=$('seg-browser-type').onchange=render;$('seg-browser-size').oninput=render;
@@ -173,7 +199,7 @@
   $('seg-browser-rescan').onclick=guard(scan);$('seg-browser-review').onclick=guard(reviewFolder);$('seg-import-run').onclick=guard(importFolder);
   $('seg-import-stop').onclick=()=>{stopping=true;$('seg-import-status').textContent='Stopping after the current image…'};
   $('seg-browser-close').onclick=()=>{if(busy){stopping=true;return}dialog.close()};dialog.addEventListener('cancel',e=>{if(busy){e.preventDefault();stopping=true}});
-  $('seg-import-open').onclick=guard(async()=>{const row=review.find(r=>r.done);if(row){dialog.close();await openImage(row.done)}});
+  $('seg-import-open').onclick=guard(async()=>{const row=review.find(r=>r.done);if(row){await openImported(row.done);dialog.close()}});
   $('seg-folder-trim').onchange=()=>{for(const row of review)if(row.prepared&&!row.done){const p=row.prepared;row.roi=$('seg-folder-trim').checked?p.roi:[0,0,p.inspection.width,p.inspection.height]}previewRows()};
   function suggestCondition(row){
    if(row.done||row.conditionEdited)return;

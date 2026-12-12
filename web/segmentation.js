@@ -163,7 +163,7 @@
   options($('study'),[['','Choose an image'],...studies.map(study=>[study.id,(SegmentationModels.trainingBadge(config.image_status?.[study.id]?.training)?.prefix||'')+study.name+(study.field_label&&study.field_label!==study.name?' · '+study.field_label:'')])],pendingStudyId??sid);
   options($('source-image'),sourceImages.map(image=>[image.id,image.relative_path||image.name||image.path]),$('source-image').value);
   renderBasic();
-  const removed=removedImages();$('removed-images-open').hidden=!removed.length;$('removed-images-open').textContent='Removed images ('+removed.length+')…';
+  const removed=removedImages();for(const id of ['removed-images-open','basic-removed-images-open']){$(id).hidden=!removed.length;$(id).textContent='Removed images ('+removed.length+')…'}
  }
  function removedImages(){const selected=selectedStudy();return(config.removed_images||[]).filter(image=>selected&&imageProject(image)===selected.project&&groupName(image)===selected.name)}
  function renderRemovedImages(){
@@ -175,14 +175,15 @@
   if(!host.children.length)host.textContent='No removed images in this project.';
  }
  async function restoreRemovedImage(id){await api('restore-image',{study:id});await refresh();if(lastRemovedImage===id){lastRemovedImage='';$('image-removal-notice').hidden=true}}
- $('removed-images-open').onclick=()=>{$('removed-images-error').textContent='';renderRemovedImages();$('removed-images-dialog').showModal()};
+ $('removed-images-open').onclick=$('basic-removed-images-open').onclick=()=>{$('removed-images-error').textContent='';renderRemovedImages();$('removed-images-dialog').showModal()};
  $('dismiss-image-removal').onclick=()=>{$('image-removal-notice').hidden=true};
  $('undo-image-removal').onclick=guarded(async()=>{const id=lastRemovedImage;if(id){await restoreRemovedImage(id);await loadStudy(id)}});
- $('remove-image').onclick=guarded(async()=>{
-  const id=sid,name=detail.study.name;removingImage=true;controls();
-  try{await flush();await api('remove-image',{study:id});lastRemovedImage=id;$('field-dialog').close();await refresh();await loadStudy($('study').value||$('study').options[1]?.value||'');$('image-removal-message').textContent=name+' removed from study.';$('image-removal-notice').hidden=false}
+ async function removeImage(id){
+  if(removingImage)return;const image=config.studies.find(i=>i.id===id);if(!image)return;const name=image.name;removingImage=true;controls();
+  try{await flush();await api('remove-image',{study:id});lastRemovedImage=id;if(sid===id)$('field-dialog').close();await refresh();if(sid===id)await loadStudy($('study').value||$('study').options[1]?.value||'');$('image-removal-message').textContent=name+' removed from study.';$('image-removal-notice').hidden=false}
   finally{removingImage=false;controls()}
- });
+ }
+ $('remove-image').onclick=guarded(()=>removeImage(sid));
  async function loadSourceImages(){const epoch=++imageListEpoch,project=sourceProject();const data=await api('images',{project});if(epoch!==imageListEpoch||project!==sourceProject())return;sourceImages=data.images;populate()}
  async function initialiseProjects(){
   const response=await fetch('/api/config');projectConfig=await response.json();if(!response.ok)throw new Error(projectConfig.error||'Cannot read project settings');await WorkbenchWorkspace.configure(projectConfig);
@@ -437,6 +438,7 @@
   for(const [id,value]of[['tab-import','import'],['tab-prepare','prepare'],['tab-edit','train'],['tab-output','output'],['tab-compare','compare']])$(id).setAttribute('aria-pressed',String(mode===value));
   modelUI?.closeInline();
   drag=null;space=false;renderBasic();outputUI?.render();if(mode==='train'&&detail)renderVersions();requestDraw();if(mode==='compare')loadComparison().catch(fail);
+  if(mode==='prepare')basicUI?.prepare();
  }
  $('tab-import').onclick=()=>setMode('import');$('tab-prepare').onclick=()=>setMode('prepare');
  $('tab-edit').onclick=guarded(()=>basicUI.enterTraining());$('tab-output').onclick=()=>setMode('output');$('tab-compare').onclick=()=>setMode('compare');
@@ -517,9 +519,9 @@
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:sourceProject()||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
- imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=studyName();$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImage:loadStudy,fail});
+ imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=studyName();$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImported:async id=>{if(await loadStudy(id))setMode('import')},fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
- basicUI=SegmentationBasic.mount({context:()=>({config:draft&&(dirty||draft.revision!==config.image_status?.[sid]?.training?.revision)?{...config,image_status:{...config.image_status,[sid]:{...config.image_status[sid],training:{...config.image_status[sid]?.training,strokes:draft.strokes.length,classes:draft.classes,counts:draft.classes.map((_,i)=>draft.strokes.filter(s=>s.class_index===i).length),settings:draft.settings,stroke_signature:'unsaved',pending:true}}}}:config,sid,draft,selection:selectedStudy(),workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,projectApi,flush,refresh,openImage:loadStudy,setMode,models:()=>modelUI,requireFiji,fail});
+ basicUI=SegmentationBasic.mount({context:()=>({config:draft&&(dirty||draft.revision!==config.image_status?.[sid]?.training?.revision)?{...config,image_status:{...config.image_status,[sid]:{...config.image_status[sid],training:{...config.image_status[sid]?.training,strokes:draft.strokes.length,classes:draft.classes,counts:draft.classes.map((_,i)=>draft.strokes.filter(s=>s.class_index===i).length),settings:draft.settings,stroke_signature:'unsaved',pending:true}}}}:config,sid,draft,selection:selectedStudy(),workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,projectApi,flush,refresh,openImage:loadStudy,removeImage,setMode,models:()=>modelUI,requireFiji,fail});
  outputUI=SegmentationOutput.mount({host:$('output-grid-panel'),context:()=>({config,workflow:currentWorkflow()||{...selectedStudy(),mode:'basic'},images:basicImages(),mode:workspaceMode}),api,fail,getCut:(image,version,phase)=>resultCuts[image+':'+version+':'+phase],setCut:(image,version,phase,cut)=>{resultCuts[image+':'+version+':'+phase]=cut;try{localStorage.setItem('tem-segmentation-cutoffs',JSON.stringify(resultCuts))}catch{}}});
  $('training-settings-toggle').addEventListener('click',event=>{if(currentWorkflow()?.mode==='basic'){event.preventDefault();basicUI.openSettings().catch(fail)}});
  comparisonUI=SegmentationCompare.mount({context:()=>({config,sid,detail,workflow:currentWorkflow(),basic:currentWorkflow()?.mode==='basic'}),api,name:classifierDisplayName,onChange:()=>loadComparison().catch(fail)});

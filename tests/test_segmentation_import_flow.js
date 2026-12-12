@@ -1,0 +1,46 @@
+const assert=require('node:assert/strict');
+const {inferSample,inferSamples,completedImport}=require('../web/segmentation-import.js');
+const grouping=require('../web/segmentation-grouping.js');
+const extractors=require('../web/segmentation-import.js');
+const {initialRows}=require('../web/segmentation-basic.js');
+const files=names=>names.map((name,i)=>({id:String(i),name}));
+const samples=names=>inferSamples(files(names)).map(s=>s.value);
+
+assert.deepEqual(samples(['B11-1.tif','B11-2.tif','B14-1.tif']),['B11','B11','B14'],'Repeated replicate suffixes establish the scheme for another specimen');
+assert.deepEqual(samples(['B11.tif','B14.tif']),['B11','B14'],'Do not remove specimen numbers or use the longest common prefix');
+assert.deepEqual(samples(['B11-1_2k.tif','B11-2_6k.tif','B14-1_2k.tif']),['B11','B11','B14'],'Condition tokens do not hide the replicate pattern');
+assert.deepEqual(samples(['B11-1_2k.tif','B11-1_6k.tif']),['B11-1','B11-1'],'Repeated views of one number alone do not establish a replicate series');
+assert.deepEqual(samples(['Alloy-A-1.tif','Alloy-A-2.tif','unrelated-3.tif']),['Alloy-A','Alloy-A','unrelated-3'],'Unrelated ambiguous names retain their number');
+assert.deepEqual(samples(['B11-1.tif','B11.tif']),['B11','B11'],'An unnumbered specimen corroborates its numbered view');
+assert.deepEqual(samples(['B11 1.tif','B11 2.tif','B14 3.tif']),['B11','B11','B14']);
+assert.deepEqual(samples(['1.5W-1.5Fe_2k.tif','1.5W-1.5Fe_6k.tif','Ti-6Al-4V.tif']),['1.5W-1.5Fe','1.5W-1.5Fe','Ti-6Al-4V']);
+assert.equal(inferSample('B11-1.tif').value,'B11-1','A lone hyphenated number stays reviewable');
+assert.equal(inferSample('alloy-6k.tif').value,'alloy');
+assert.equal(inferSample('B11_rep2_6k.tif').value,'B11');
+const recorded=files(['B11-1.tif','B11-2.tif']);recorded[0].metadata={sample:{value:'Reviewed specimen',source:'Instrument'}};
+assert.equal(inferSamples(recorded)[0].value,'Reviewed specimen');
+
+const imported=files(['B11-1','B11-2','B14-1']);imported.forEach(i=>i.sample=i.name);
+assert.deepEqual(grouping.sampleSuggestions(imported,extractors).map(s=>s?.value),['B11','B11','B14']);
+imported[1].sample='My custom sample';
+assert.equal(grouping.sampleSuggestions(imported,extractors)[1],null,'Reviewed custom names are not replaced by sample suggestions');
+assert.equal(imported[0].sample,'B11-1','Suggestions stage changes, never edit image records');
+const fresh=files(['B11-1.tif','B11-2.tif','B14-1.tif']);
+const groups=grouping.groupImages(fresh,{sample:true,conditions:false,fields:[]},extractors);
+assert.deepEqual(groups.map(g=>g.sample),['B11','B14']);
+const workflow={mode:'basic',preparation_started:false,classifier_rows:[]};
+const plan=initialRows(workflow,groups,{'1':{training:{strokes:3,counts:[2,1]}}});
+assert.deepEqual(plan.map(r=>r.training_images),[['1'],['2']],'Automatic initial planning prefers labelled images');
+assert.deepEqual(plan[0].apply_images,['0']);
+assert.equal(initialRows({...workflow,preparation_started:true},groups),null,'A deliberately empty plan stays empty on return/reload');
+assert.equal(initialRows({...workflow,classifier_rows:[{source:'saved',training_images:[],apply_images:['0']}]},groups),null,'Existing reused or manual rows are left intact');
+assert.equal(initialRows(workflow,[]),null);
+assert.equal(initialRows(workflow,[{conflict:true,images:[{id:'a'}]}]),null);
+
+assert.equal(completedImport([{checked:true,done:'a'},{checked:false}],false),true);
+assert.equal(completedImport([{checked:true,done:'a'},{checked:true,error:'Import failed'}],false),false,'Keep failures visible and retryable');
+assert.equal(completedImport([{checked:true,done:'a'},{checked:false,error:'Inspection failed'}],false),false,'Preparation failures remain visible too');
+assert.equal(completedImport([{checked:true,done:'a'},{checked:true,prepared:{}}],false),false);
+assert.equal(completedImport([{checked:true,done:'a'}],true),false,'A stopped import does not dismiss its progress');
+assert.equal(completedImport([],false),false);
+console.log('Import flow: contextual samples, preserved edits, initial preparation and successful/partial import completion passed.');

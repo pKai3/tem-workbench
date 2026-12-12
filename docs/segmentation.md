@@ -18,17 +18,21 @@ Choose a project, then **New study…**. A study contains multiple images and tr
 
 **Add images…** opens the same thumbnail browser as Figures, with search, folder/type filters and multi-selection. Images already in the study are marked. Select up to 250 images, then review inferred sample/condition, crop and physical calibration before importing. Manual corrections take precedence over suggestions.
 
+Sample suggestions use the selected file list: `B11-1`, `B11-2`, and `B14-1` establish B11/B14 samples with numbered replicates. Plain B11 and B14 remain distinct. Explicit sample metadata wins; `_1`, `rep1`, `field1` and similar suffixes are also recognised. Magnification and named treatment tokens can separate the sample prefix from conditions. A lone ambiguous hyphen-number name stays unchanged for review. Successful imports close the dialog onto the Import gallery. Stopped or failed imports stay open with their progress and retry controls.
+
 The Import page displays all imported images, grouped using the current Prepare settings. Each card opens **Image details**, combining sample/condition editing with Figures acquisition metadata, source evidence, footer OCR, sidecars and calibration. A sample dropdown selects an existing name or adds a new one. Review X/Y pixel sizes or the printed bar value, unit and measured width. Magnification and kV can come from the footer or metadata; conflicting evidence is flagged. Neither filename magnification nor TIFF print DPI alone establishes a physical pixel scale.
 
 Footer cropping preserves the original image. Re-detection keeps manual corrections. Replacing an image or crop creates a new specimen input rather than changing saved training history.
 
-**Image details → Remove from study** hides an image while retaining its files, strokes and saved results. Undo or **Removed images…** restores it. Removal is blocked during relevant Fiji work.
+**Remove** on an Import image card (also **Image details → Remove from study**) hides an image while retaining its files, strokes and saved results. Undo or **Removed images…** in Import restores it. Removal is blocked during relevant Fiji work.
 
 ## Prepare
 
 Choose whether to group by sample, condition, and which condition fields to use. Magnification and accelerating voltage are available; working distance is off by default. Review extracted values and resolve conflicts. These groupings remain editable and also organize the Import gallery.
 
-**Create sets from groups… / Rebuild from groups…** previews one training set per group. Rebuilding replaces the preparation rows and their target selections after review, retaining existing training-image choices within each new group where possible. It preserves all saved strokes, models and results.
+Entering Prepare for an unplanned study automatically creates one editable training set per group, preferring an annotated image and otherwise choosing the first image. Other group members become application targets. Returning to Prepare preserves existing plans, including deliberately emptied ones. **Create sets from groups… / Rebuild from groups…** remains available to preview and apply a new grouping, retaining existing training-image choices within each new group where possible. It preserves all saved strokes, models and results.
+
+For already-imported filename-based samples, **Review values… → Suggest samples** stages contextual suggestions without replacing custom names or current edits. Review and save them, then use **Rebuild from groups…** if the training sets should follow the corrected groups. **Read footer metadata** refreshes acquisition values for review, retaining manual corrections. It does not change saved pixel calibration: review calibration separately in Image details. Scale-label OCR compares natural readings at multiple sizes rather than forcing a unit; unresolved unit disagreements remain unknown.
 
 Each row has **Train on / Classifier** on the left and **Apply to** on the right. Choose one or several training images, and select the additional images that should receive that classifier. Move cards between columns with the arrow. **+ Add training row** adds a manual set. **Rename** changes a set's display name; otherwise rows use Training set 1, 2, and so on. Numbered classifier versions are kept internally for reproducibility and are hidden in this workflow.
 

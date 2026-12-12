@@ -29,10 +29,10 @@
  const defaults=()=>({sample:true,conditions:true,fields:['magnification','voltage_kv']});
  const normalMag=value=>{const m=String(value??'').replace(/[,\s]/g,'').match(/^[x×]?(\d+(?:\.\d+)?)([km])?[x×]?$/i);return m&&Number(m[1])>0?Number(m[1])*({k:1000,m:1000000}[m[2]?.toLowerCase()]||1):null};
  const compactMag=value=>Number(value)>=1000?Number(value)/1000+'k':String(value);
- function imageValues(image,extractors){
+ function imageValues(image,extractors,suggestedSample){
   const preparation=image.source?.preparation||{},review=image.metadata_review||{},metadata={...preparation.metadata,...review.metadata};
   let name=String(image.source?.path||image.name||'').split(/[\\/]/).at(-1);if(!/\.(?:tiff?|png|jpe?g|bmp|dm[34])$/i.test(name))name+='.tif';
-  const result={sample:{value:image.sample?.trim()||extractors.inferSample(name,metadata).value,source:image.sample?.trim()?'Image details':'Filename / metadata'},condition:{value:image.condition||'',source:'Image details'}};
+  const result={sample:{value:image.sample?.trim()||(suggestedSample||extractors.inferSample(name,metadata)).value,source:image.sample?.trim()?'Image details':'Filename / metadata'},condition:{value:image.condition||'',source:'Image details'}};
   for(const [key,,unit]of definitions.filter(d=>d[0]!=='condition')){const entry=metadata[key];result[key]=entry&&typeof entry==='object'?{...entry}:{value:entry??null,unit,source:entry==null?'Unavailable':'Metadata'}}
   const filename=extractors.inferCondition(name,{}).alternatives?.[0],footerText=review.footer_ocr_text??preparation.footer_ocr_text??preparation.footer_ocr_raw_text??'';
   const match=footerText.match(/(?:[x×]\s*|\bmag(?:nification)?\s*[:=]?\s*)(\d+(?:\s*,\s*\d{3})*(?:\.\d+)?\s*[kM]?)/i)||footerText.match(/\b(\d+(?:,\d{3})*(?:\.\d+)?\s*[kM]?)\s*[x×]\b/i);
@@ -43,10 +43,19 @@
   if(filename&&result.magnification.value&&normalMag(filename)!==result.magnification.value)result.magnification.note='Filename says '+filename+'; grouping uses '+compactMag(result.magnification.value)+' from '+result.magnification.source+'.';
   return result;
  }
+ function sampleSuggestions(images,extractors){
+  const suggestions=extractors.inferSamples(images);
+  return images.map((image,i)=>{
+   const name=String(image.source?.path||image.name||'').split(/[\\/]/).at(-1),metadata={...image.source?.preparation?.metadata,...image.metadata_review?.metadata},current=image.sample?.trim();
+   // Saved labels remain authoritative. This explicit review action only
+   // revisits empty labels and the earlier per-file filename suggestions.
+   return !current||current===extractors.inferSample(name,metadata).value?suggestions[i]:null;
+  });
+ }
  function groupImages(images,rules,extractors){
-  const groups=new Map(),compare=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
-  for(const image of images){
-   const values=imageValues(image,extractors),parts=[],keys=[];if(rules.sample){parts.push(values.sample.value||'Unassigned sample');keys.push(values.sample.value||'')}
+  const groups=new Map(),compare=(a,b)=>a.localeCompare(b,undefined,{numeric:true}),samples=extractors.inferSamples(images);
+  for(const [index,image] of images.entries()){
+   const values=imageValues(image,extractors,samples[index]),parts=[],keys=[];if(rules.sample){parts.push(values.sample.value||'Unassigned sample');keys.push(values.sample.value||'')}
    if(rules.conditions)for(const key of rules.fields){
     const [,label,unit]=definitions.find(d=>d[0]===key)||[],entry=values[key];if(!entry||!label)continue;
     let value=entry.value;if(key==='working_distance'&&['µm','um','μm'].includes(entry.unit)&&value!=null)value=Number(value)/1000;
@@ -58,7 +67,7 @@
   }
   return [...groups.values()].sort((a,b)=>compare(a.label,b.label)).map(g=>({...g,images:g.images.sort((a,b)=>compare(a.name,b.name)||compare(a.id,b.id))}));
  }
- if(typeof module==='object')Object.assign(module.exports,{definitions,defaults,imageValues,groupImages});
+ if(typeof module==='object')Object.assign(module.exports,{definitions,defaults,imageValues,groupImages,sampleSuggestions});
  if(typeof document==='undefined')return;
  window.SegmentationSetup={mount({context,api,projectApi,refresh,changed,inspect}){
   const $=id=>document.getElementById(id),node=(tag,text,css)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(css)e.className=css;return e};
@@ -97,12 +106,17 @@
    for(const key of keys){const d=definitions.find(d=>d[0]===key);header.append(node('th',key==='sample'?'Sample':d[1]+(d[2]?' · '+d[2]:'')))}
    for(const row of review.rows){const tr=node('tr'),name=node('td'),open=node('button',row.image.name);open.type='button';open.onclick=()=>{if(reviewBusy||review.rows.some(r=>Object.keys(r.edits).length||r.read)){$('seg-group-values-error').textContent='Save your value changes before opening image details.';return}$('seg-group-values-dialog').close();inspect(row.image)};SegmentationImagePreview.attach(open,row.image);name.append(open);tr.append(name);
     for(const key of keys){const d=definitions.find(d=>d[0]===key),entry=row.values[key],cell=node('td'),input=node('input'),source=node('small',entry.source||'Unavailable');input.type=d?.[3]||'text';input.value=entry.value??'';input.setAttribute('aria-label',(key==='sample'?'Sample':d[1])+' for '+row.image.name);if(input.type==='number'){input.min='0.000001';input.step='any'}else input.maxLength=150;
-     input.oninput=()=>{row.edits[key]=input.type==='number'?(input.value?Number(input.value):null):input.value;source.textContent='Manual'};
+     input.oninput=()=>{row.edits[key]=input.type==='number'?(input.value?Number(input.value):null):input.value;row.values[key]={...row.values[key],value:row.edits[key],source:'Manual'};source.textContent='Manual'};
      if(entry.note){source.title=entry.note;cell.append(node('small',entry.note,'seg-group-conflict'))}cell.append(input,source);tr.append(cell);
     }body.append(tr);
    }
   }
   $('seg-group-values-open').onclick=showReview;
+  $('seg-group-suggest-samples').onclick=()=>{
+   if(reviewBusy)return;let count=0;const suggestions=sampleSuggestions(review.rows.map(r=>r.image),extractors);
+   review.rows.forEach((row,i)=>{const suggestion=suggestions[i];if(!suggestion||row.edits.sample!==undefined||suggestion.value===row.values.sample.value)return;row.edits.sample=suggestion.value;row.values.sample={value:suggestion.value,source:suggestion.evidence};count++});
+   renderReview();$('seg-group-values-error').textContent=count?count+' sample names suggested. Review and save the changes.':'No new sample suggestions. Custom names and current edits are kept.';
+  };
   $('seg-group-read-footer').onclick=async()=>{
    if(reviewBusy)return;reviewBusy=true;$('seg-group-read-footer').disabled=$('seg-group-values-save').disabled=true;let read=0;
    try{for(const row of review.rows){if(!row.image.source?.path)continue;const info=await projectApi('figures/inspect',{path:row.image.source.path});if(row.image.source.preparation?.sha256&&row.image.source.preparation.sha256!==info.sha256)throw new Error(row.image.name+': source changed; add it as a new image.');

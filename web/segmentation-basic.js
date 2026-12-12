@@ -40,6 +40,10 @@
    return{label:g.label||g.sample+' · '+g.condition,training_images:training,apply_images:g.images.filter(i=>!training.includes(i.id)).map(i=>i.id),reuse:previous?.classifier_id||null};
   });
  }
+ function initialRows(workflow,groups,status={}){
+  if(workflow?.mode!=='basic'||workflow.preparation_started!==false||workflow.classifier_rows?.length||!groups.length||groups.some(g=>g.conflict))return null;
+  return rebuiltRows(groups,[],status);
+ }
  function latestResults(entries,catalog){const latest=new Set(catalog.map(f=>refKey(f.versions.at(-1)?.ref)));return entries.filter(e=>latest.has(refKey(e.model_ref)))}
  function imageUses(rows){
   const uses=new Map();
@@ -78,9 +82,9 @@
   const reviewable=states.filter(s=>s.ready&&s.model&&s.matches&&!s.job).map(s=>({...s,reviewImages:s.row.training_images.filter(id=>!(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(s.model.ref))&&!config.jobs.some(j=>j.study===id&&refKey(j.model_ref)===refKey(s.model.ref)&&['queued','running'].includes(j.state)))})).filter(s=>s.reviewImages.length);
   return{states,reviewable,trainable:states.filter(s=>s.ready&&!s.matches&&!s.job),applicable:states.filter(s=>s.canApply),total:states.length};
  }
- if(typeof module==='object')module.exports={rowName,classifierName,rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining,prepareApply};
+ if(typeof module==='object')module.exports={rowName,classifierName,rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,initialRows,moveImage,selectTraining,prepareApply};
  if(typeof document==='undefined')return;
- window.SegmentationBasic={rowName,classifierName,latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
+ window.SegmentationBasic={rowName,classifierName,latestResults,mount({context,api,projectApi,flush,refresh,openImage,removeImage,setMode,models,requireFiji,fail}){
   const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,rebuild=null,busy=false,scope='',navigationEpoch=0;
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
@@ -91,6 +95,17 @@
   const rows=()=>context().workflow?.classifier_rows||[];
   function activeRow(){return rows().find(r=>r.id===focusedRow&&r.source!=='saved')||rows().find(r=>r.source!=='saved'&&r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
+  async function prepareInitial(){
+   if(busy||context().mode!=='prepare'||!initialRows(context().workflow,imageGroups()))return;
+   const key=scope;busy=true;$('basic-plan-notice').textContent='Preparing training sets…';render(true);
+   try{
+    await setup.save();await flush();await refresh();if(scope!==key||context().mode!=='prepare')return;
+    const c=context(),suggestions=initialRows(c.workflow,imageGroups(),c.config.image_status);if(!suggestions)return;
+    if(!c.config.rebuild_training_sets)throw new Error('Restart Workbench after Fiji jobs finish to enable automatic preparation.');
+    await api('rebuild-training-sets',{project:c.workflow.project,name:c.workflow.name,initialize:true,expected_rows:[],grouping_revision:c.workflow.grouping_revision||0,rows:suggestions});
+    await refresh();if(scope===key)$('basic-plan-notice').textContent=suggestions.length+' training set'+(suggestions.length===1?'':'s')+' prepared. You can change the training images and targets below.';
+   }finally{busy=false;if(scope===key&&$('basic-plan-notice').textContent==='Preparing training sets…')$('basic-plan-notice').textContent='';render(true)}
+  }
   const renameDialog=node('dialog',undefined,'seg-set-rename-dialog'),renameForm=node('form'),renameTitle=node('h2','Rename training set'),renameLabel=node('label','Training-set name'),renameInput=node('input'),renameError=node('p',undefined,'seg-output-export-error'),renameActions=node('div',undefined,'seg-row');
   let renameTarget=null;renameTitle.id='seg-set-rename-title';renameDialog.setAttribute('aria-labelledby',renameTitle.id);renameInput.required=true;renameInput.maxLength=150;renameInput.id='seg-set-name';renameLabel.htmlFor=renameInput.id;
   const renameSave=node('button','Save name'),renameCancel=node('button','Cancel');renameSave.type='submit';renameCancel.type='button';renameCancel.onclick=()=>renameDialog.close();renameActions.append(renameCancel,renameSave);renameForm.append(renameTitle,renameLabel,renameInput,renameError,renameActions);renameDialog.append(renameForm);document.body.append(renameDialog);
@@ -166,7 +181,7 @@
    }catch(e){$('basic-rebuild-error').textContent=e.message}finally{busy=false;$('basic-rebuild-confirm').disabled=false;render(true)}
   };
   function renderImported(){
-   const c=context(),groups=imageGroups(),sig=JSON.stringify(groups);if(sig===importSignature)return;importSignature=sig;
+   const c=context(),groups=imageGroups(),sig=JSON.stringify([groups,busy,c.config.image_removal]);if(sig===importSignature)return;importSignature=sig;
    const host=$('seg-imported-images');host.replaceChildren();
    for(const group of groups){
     const section=node('section',undefined,'seg-imported-group'),heading=node('h3',(group.label||group.sample+' · '+(group.condition||'Unspecified condition'))+' · '+group.images.length+' image'+(group.images.length===1?'':'s'));
@@ -174,8 +189,10 @@
     const grid=node('div',undefined,'seg-imported-grid');
     for(const image of group.images){
      const card=button(image.name,async()=>{const generation=++navigationEpoch,key=scope;await flush();if(generation!==navigationEpoch||key!==scope)return;await openImage(image.id);if(generation!==navigationEpoch||key!==scope)return;$('field-details').click()});
-     card.title='Image details · edit sample and condition';SegmentationImagePreview.attach(card,image);
-     card.querySelector('.seg-image-label-text').append(node('small',image.width+' × '+image.height+' px'));grid.append(card);
+     card.title='Image details · edit sample and condition';card.disabled=busy;SegmentationImagePreview.attach(card,image);
+     card.querySelector('.seg-image-label-text').append(node('small',image.width+' × '+image.height+' px'));
+     const wrapper=node('div',undefined,'seg-imported-card'),remove=button('Remove',async()=>{if(busy)return;busy=true;render(true);try{await removeImage(image.id)}finally{busy=false;render(true)}});
+     remove.setAttribute('aria-label','Remove '+image.name+' from study');remove.title=c.config.image_removal?'Remove from this study; original files, strokes and results are kept. You can undo or restore it.':'Restart Workbench to enable image removal.';remove.disabled=busy||!c.config.image_removal;wrapper.append(card,remove);grid.append(wrapper);
     }
     section.append(grid);host.append(section);
    }
@@ -251,6 +268,6 @@
   for(const[id,step]of [['basic-image-prev',-1],['basic-image-next',1]])$(id).onclick=guard(async()=>{const ids=navigationImages(),i=ids.indexOf(context().sid),id=ids[i+step];if(id)await openImage(id)});
   $('basic-prepare-next-top').onclick=$('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
   $('basic-image-details').onclick=()=>$('field-details').click();$('basic-back-prepare').onclick=() =>setMode('prepare');$('basic-import-next').onclick=()=>setMode('prepare');
-  return{render,activeModel:()=>rowState(activeRow()||{},context().config).model,openSettings:async()=>{const row=activeRow();if(row?.training_images.length&&context().sid!==row.training_images[0])await label(row,row.training_images[0]);$('training-settings').showPopover()},enterTraining:async()=>{const row=activeRow()||rows().find(r=>r.training_images.length);if(row)await label(row);else setMode('prepare')},trainCurrent:()=>{const row=activeRow();if(!row||!row.training_images.includes(context().sid))throw new Error('Add this image to a training row first.');return trainAll()}};
+  return{render,prepare:guard(prepareInitial),activeModel:()=>rowState(activeRow()||{},context().config).model,openSettings:async()=>{const row=activeRow();if(row?.training_images.length&&context().sid!==row.training_images[0])await label(row,row.training_images[0]);$('training-settings').showPopover()},enterTraining:async()=>{const row=activeRow()||rows().find(r=>r.training_images.length);if(row)await label(row);else setMode('prepare')},trainCurrent:()=>{const row=activeRow();if(!row||!row.training_images.includes(context().sid))throw new Error('Add this image to a training row first.');return trainAll()}};
  }};
 })();

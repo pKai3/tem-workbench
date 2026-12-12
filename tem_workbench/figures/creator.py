@@ -27,7 +27,7 @@ from tem_workbench.storage.preview_files import sidecar_path
 from tem_workbench.figures import dm4_source, instrument_metadata
 
 EXTENSIONS = {'.dm4', '.tif', '.tiff', '.png', '.jpg', '.jpeg'}
-INSPECTION_VERSION = 11
+INSPECTION_VERSION = 12
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
 MAX_PREVIEW_PIXELS = 16_000_000
@@ -111,7 +111,9 @@ def thumbnail(path, size=512):
 
 
 def _printed_scale(text):
-    match = re.search(r'(\d+(?:\.\d+)?)\s*(nm|[µμu]m|mm)\b', text, re.I)
+    # Only a complete scale-label line establishes a physical length. In
+    # particular, a working-distance field or a malformed unit is not a scale.
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(nm|[µμu]m|mm)', text.strip(), re.I)
     if not match:
         return None
     value = float(match[1]) * {'nm': 1, 'um': 1000, 'µm': 1000, 'μm': 1000, 'mm': 1_000_000}[match[2].lower()]
@@ -177,9 +179,14 @@ def _acquisition_metadata(source, sidecar_text='', description='', footer_text='
         magnification = re.search(r'(?i)\b(\d+(?:,\d{3})*(?:\.\d+)?\s*[kM]?)\s*[x×]\b', footer_text)
     if magnification:
         put('magnification', re.sub(r'[,\s]', '', magnification[1]), '×', 'Footer OCR')
-    voltage = re.search(r'(?i)\b(\d+(?:\.\d+)?)\s*k(?:V\b|¥)', footer_text)
+    # O/0 is a frequent footer-font confusion. Correct it only after the
+    # decimal point of a complete numeric kV field, never in arbitrary text.
+    voltage = re.search(r'(?i)(?<![\w.])(\d+(?:\.[\dO]+)?)\s*k(?:V\b|¥)', footer_text)
     if voltage:
-        put('voltage_kv', voltage[1], 'kV', 'Footer OCR')
+        value = re.sub('[Oo]', '0', voltage[1])
+        put('voltage_kv', value, 'kV', 'Footer OCR')
+        if value != voltage[1] and 'voltage_kv' in metadata:
+            metadata['voltage_kv']['note'] = 'OCR O read as 0 in ' + voltage[0] + '; verify against the original.'
     distance = re.search(r'(?i)\bWD\s*(\d+(?:\.\d+)?)\s*(mm|µm|um)?', footer_text)
     if distance:
         put('working_distance', distance[1] + (distance[2] or ''), '', 'Footer OCR')
@@ -272,6 +279,48 @@ def _ocr_image(image, *, psm=6, whitelist=None):
     return result.stdout.decode('utf-8', errors='replace').strip() if result.returncode == 0 else ''
 
 
+def _scale_lines(text):
+    """Complete length labels, retaining their independently recognised units."""
+    result = {}
+    for line in text.splitlines():
+        candidate = re.sub(r'^[Il|](?=\s*[uµμ]m\b)', '1', line.strip())
+        scale = _printed_scale(candidate)
+        if scale is not None:
+            result[scale] = candidate
+    return result
+
+
+def _read_scale_region(region, *, psm=7, require_candidate=False):
+    """Require agreement across natural OCR readings of an isolated label.
+
+    A character whitelist can force a micro symbol into a valid but incorrect
+    mm unit. Read with the full alphabet at three sizes instead; a disputed
+    unit without two agreeing readings remains uncalibrated.
+    """
+    region = region.convert('L')
+    if np.median(np.asarray(region)) < 128:
+        region = ImageOps.invert(region)
+    votes, readings = {}, []
+    for factor in (4, 6, 8):
+        focused = region.resize((region.width * factor, region.height * factor), Image.Resampling.BICUBIC)
+        text = _ocr_image(focused, psm=psm)
+        readings.append(text)
+        candidates = _scale_lines(text)
+        scale_like = any(re.fullmatch(r'\d+(?:\.\d+)?\s*[a-zµμ]{1,3}', line.strip(), re.I)
+                         for line in text.splitlines())
+        if factor == 4 and require_candidate and not candidates and not scale_like:
+            break
+        # Multiple different length lines in one region are ambiguous.
+        if len(candidates) == 1:
+            value, label = next(iter(candidates.items()))
+            votes.setdefault(value, []).append(label)
+    agreed = [(value, labels) for value, labels in votes.items() if len(labels) >= 2]
+    if len(agreed) == 1:
+        value, labels = agreed[0]
+        return value, labels[0]
+    return None, ' | '.join(dict.fromkeys(text for text in readings if text))
+
+
 def _footer_ocr(image, footer, bar):
     if footer >= image.height or not _tesseract_path():
         return '', None, ''
@@ -290,20 +339,15 @@ def _footer_ocr(image, footer, bar):
     sparse_text = _ocr_image(enlarged, psm=11)
     def score(candidate):
         return sum(bool(re.search(pattern, candidate, re.I)) for pattern in (
-            r'[x×]\s*\d[\d,. ]*(?:k|M)?', r'\d+(?:\.\d+)?\s*k(?:V\b|¥)',
+            r'[x×]\s*\d[\d,. ]*(?:k|M)?', r'(?<![\w.])\d+(?:\.\d+)?\s*k(?:V\b|¥)',
             r'\bWD\s*\d', r'\d{1,4}/\d{1,2}/\d{2,4}'))
     text = sparse_text if score(sparse_text) > score(line_text) else line_text or sparse_text
     if not bar:
         return text, None, ''
 
     # A standalone physical-length line can be the scale label; WD remains excluded.
-    standalone = ''
-    for line in text.splitlines():
-        candidate = re.sub(r'^[Il|](?=\s*[uµμ]m\b)', '1', line.strip())
-        if re.fullmatch(r'\d+(?:\.\d+)?\s*(?:nm|[uµμ]m|mm)', candidate, re.I):
-            standalone = line.strip()
-            break
-    standalone_scale = _printed_scale(re.sub(r'^[Il|](?=\s*[uµμ]m\b)', '1', standalone)) if standalone else None
+    standalone_candidates = _scale_lines(text)
+    standalone_scale, standalone = next(iter(standalone_candidates.items())) if len(standalone_candidates) == 1 else (None, '')
 
     # Scale labels may sit above, below or to either side of a bar/ruler.
     # Read nearby text from the masked footer, never the specimen or filename.
@@ -321,12 +365,9 @@ def _footer_ocr(image, footer, bar):
         region = band.crop((left, top, right, bottom))
         if np.asarray(region.convert('L')).std() < 2:
             continue
-        focused = region.resize((region.width * 4, region.height * 4))
-        label = _ocr_image(focused, psm=6)
-        for line in label.splitlines():
-            candidate = re.sub(r'^[Il|](?=\s*[uµμ]m\b)', '1', line.strip())
-            if re.fullmatch(r'\d+(?:\.\d+)?\s*(?:nm|[uµμ]m|mm)', candidate, re.I):
-                return text, _printed_scale(candidate), candidate
+        scale, label = _read_scale_region(region, psm=6, require_candidate=True)
+        if scale is not None:
+            return text, scale, label
 
     # The short scale label sits on the upper footer row, often well right of the bar.
     gray = np.asarray(image.convert('L'))
@@ -355,14 +396,13 @@ def _footer_ocr(image, footer, bar):
     y0 = max(footer, min(g[2] for g in group) - 10)
     y1 = min(image.height, max(g[3] for g in group) + 10)
     focused = image.crop((x0, y0, x1, y1))
-    focused = focused.resize((focused.width * 4, focused.height * 4))
-    label = _ocr_image(focused, psm=7, whitelist='0123456789.numµμ')
-    scale_nm = _printed_scale(label)
-    scale_text = label
+    scale_nm, scale_text = _read_scale_region(focused)
     if scale_nm is None:
-        plain = _ocr_image(focused, psm=7)
-        scale_text = plain or label
-        scale_nm = _printed_scale(re.sub(r'^[Il|](?=\s*[uµμ]m\b)', '1', plain.strip()))
+        # A single whole-footer reading must not override a disputed unit in
+        # the isolated label. Missing OCR can still use an unopposed label.
+        focused_candidates = _scale_lines(scale_text.replace(' | ', '\n'))
+        if any(value != standalone_scale for value in focused_candidates):
+            standalone_scale, standalone = None, ''
     return text, scale_nm or standalone_scale, scale_text if scale_nm else standalone or scale_text
 
 
@@ -377,8 +417,10 @@ def _correct_footer_scale(text, scale_nm):
     for index, line in enumerate(lines):
         if re.match(r'(?i)^\s*WD\b', line):
             continue
-        match = re.search(r'(?i)(?<![\w.])(?:a\s+)?(?:\d+(?:\.\d+)?|[Il|l])\s*(?:[upµμ]m|nm)\b', line)
-        if match:
+        matches = re.finditer(r'(?i)(?<![\w.])(?:a\s+)?(?:\d+(?:\.\d+)?|[Il|l])\s*(?:[upµμ]m|nm|mm)\b', line)
+        for match in matches:
+            if re.search(r'(?i)\b(?:WD|working\s+distance)\s*[:=]?\s*$', line[:match.start()]):
+                continue
             lines[index] = line[:match.start()] + label + line[match.end():]
             return '\n'.join(lines)
     return 'Scale label: ' + label + '\n' + text

@@ -716,6 +716,28 @@ class SegmentationTests(unittest.TestCase):
         restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));self.addCleanup(restarted.close)
         self.assertEqual(restarted.workflows.rows(restarted.workflows.get(image)),merged)
 
+    def test_initial_preparation_is_atomic_and_preserves_deliberately_empty_plans(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.addCleanup(service.close)
+        service.workflows.create('project','Initial')
+        image=service.store.study(self.sid);image['study_group']='Initial';image['source']['project_id']='project'
+        atomic_json(service.store.folder(self.sid)/'study.json',image)
+        self.assertFalse(service.workflows.records()[0]['preparation_started'])
+        body=dict(project='project',name='Initial',initialize=True,expected_rows=[],grouping_revision=0,
+                  rows=[dict(training_images=[self.sid],apply_images=[])])
+        with patch.object(service.store,'save_index',side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):service.api('rebuild-training-sets',body)
+        self.assertFalse(service.workflows.records()[0]['preparation_started'])
+        row=service.api('rebuild-training-sets',body)[0]
+        self.assertTrue(service.workflows.records()[0]['preparation_started'])
+        with self.assertRaisesRegex(ValueError,'already started'):service.api('rebuild-training-sets',body)
+        service.api('basic-row',dict(project='project',name='Initial',row=row['id'],revision=row['revision'],remove=True))
+        restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));self.addCleanup(restarted.close)
+        record=restarted.workflows.records()[0]
+        self.assertEqual(record['classifier_rows'],[])
+        self.assertTrue(record['preparation_started'])
+        with self.assertRaisesRegex(ValueError,'already started'):restarted.api('rebuild-training-sets',body)
+
     def test_rebuild_rejects_stale_partial_and_busy_previews_and_rolls_back(self):
         service,image,other,model,body=self.rebuild_fixture()
         original=copy.deepcopy(service.workflows.get(image))
