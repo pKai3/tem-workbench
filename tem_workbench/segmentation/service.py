@@ -116,7 +116,7 @@ class Segmentation:
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_archives': True,
+                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_grouping': True, 'study_archives': True,
                     'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
@@ -850,6 +850,7 @@ class Segmentation:
                     raise ValueError('Finish or cancel Fiji jobs using this study before deleting it.')
                 return self.workflows.set_deleted(project, name, action == 'delete-study')
         if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
+        if action == 'study-grouping': return self.workflows.update_grouping(body.get('project', ''), body.get('name', ''), body)
         if action == 'basic-row':
             with self.lock:
                 if body.get('row') and any(j.get('basic_row') == body['row'] and j['state'] in ('queued', 'running') for j in self.jobs.values()):

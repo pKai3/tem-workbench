@@ -2,6 +2,18 @@
 
 Last updated: 12 December 2026
 
+## Editable grouping in Prepare, grouped browsing in Import — completed locally 12 December 2026
+
+Basic Prepare owns independent sample/condition grouping choices. Defaults are **sample + magnification + voltage (kV)**; working distance, probe, acquisition date and the editable condition label are optional and initially off. Import retains its complete grouped thumbnail gallery, follows these same rules, and provides **Edit grouping →**. Suggested training sets and image choosers use the same groups. Changing rules or acquisition values does not rearrange existing training sets; suggestions add only unplanned groups. Rules save per study and travel with study exports/imports. This supersedes the fixed sample/condition grouping described below.
+
+**Review values…** shows editable sample/condition names and acquisition values with their sources. Magnification prefers retained footer evidence over filename inference; manual corrections remain authoritative, including an explicitly cleared value. Missing values stay visibly unspecified. **Read footer metadata** uses the existing Figures inspection pipeline, retains manual corrections, checks source identity, and stages changes for review before saving. These edits leave specimen pixels, calibration, strokes and saved classifier results unchanged.
+
+Verification: grouping checks cover independent switches, kV defaults, optional working distance, equivalent units, footer/filename disagreement, manual corrections and unknown metadata. Backend checks cover persistence, stale revision rejection, invalid rules and failed-save rollback without changing training rows. Study archive tests explicitly preserve rules/revisions on round trip. Isolated browser checks verified voltage-based groups, editable values, shared footer rereading, preserved manual corrections, grouped Import views, condition grouping off/on and persistence after reload. Research study data was not changed. Restart Workbench after active Fiji work finishes, then reload to enable grouping-rule saves. VERSION remains 1.0.44; no release.
+
+## S badge explanation — corrected locally 12 December 2026
+
+Prepare and Output now use a visible popup explanation for **S**, available by hover, keyboard focus or click. It explains automatic self-application, its use for training refinement, and the Output/export option to exclude those data. The popup escapes image-card clipping. Browser checks confirmed pointer/click and keyboard display with no console errors.
+
 ## Grouped Import and editable Basic setup suggestions — completed locally 12 December 2026
 
 Import now shows every active image in the selected study, grouped by sample and condition with thumbnails, hover previews and direct access to image details. The gallery remains complete when Advanced sample/condition filters are set. Reviewed labels take precedence; missing groups reuse the filename/metadata extractors, including numbered replicates such as `a_b_1.png`. Conflicting magnification evidence remains visible and is excluded from automatic setup suggestions.

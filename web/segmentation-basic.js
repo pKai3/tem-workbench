@@ -52,11 +52,13 @@
  }
  if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState,suggestedRows,moveImage,selectTraining};
  if(typeof document==='undefined')return;
- window.SegmentationBasic={latestResults,mount({context,api,flush,refresh,openImage,setMode,models,requireFiji,fail}){
+ window.SegmentationBasic={latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
   const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,busy=false,scope='',navigationEpoch=0;
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
   const button=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=guard(fn);return b};
+  const setup=SegmentationSetup.mount({context,api,projectApi,refresh,changed:()=>{importSignature='';render(true)},inspect:async image=>{await flush();await openImage(image.id);$('field-details').click()}});
+  const imageGroups=()=>context().workflow?.mode==='basic'?setup.groups():SegmentationImport.groupImages(context().images);
   const rows=()=>context().workflow?.classifier_rows||[];
   function activeRow(){return rows().find(r=>r.id===focusedRow)||rows().find(r=>r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
@@ -91,8 +93,8 @@
    const c=context();picker={row:structuredClone(row),field,project:c.workflow.project,name:c.workflow.name,selected:new Set(row[field])};
    $('basic-images-title').textContent=field==='training_images'?'Choose training images':'Choose additional images';$('basic-images-help').textContent=field==='training_images'?'Choose one or more images. Mark examples on each, using the same classes; training uses the first image’s settings. Training images always receive their own classifier.':'Training images are included automatically. Choose additional images to receive this classifier. Existing matching results are reused.';
    $('basic-images-error').textContent='';const list=$('basic-images-list');list.replaceChildren();
-   for(const group of SegmentationImport.groupImages(c.images)){
-    const section=node('section',undefined,'seg-picker-group'),heading=node('h3',group.sample+' · '+(group.condition||'Unspecified condition'));section.append(heading);list.append(section);
+   for(const group of imageGroups()){
+    const section=node('section',undefined,'seg-picker-group'),heading=node('h3',group.label||group.sample+' · '+(group.condition||'Unspecified condition'));section.append(heading);list.append(section);
     for(const image of group.images){
     const label=node('label',image.name,'seg-basic-image-choice'),check=node('input');
     const automatic=field==='apply_images'&&row.training_images.includes(image.id);
@@ -113,17 +115,17 @@
    if(busy)return;busy=true;const key=scope;render(true);
    let added=0;
    try{
-    await flush();await refresh();if(scope!==key)return;
-    const c=context(),suggestions=suggestedRows(SegmentationImport.groupImages(c.images),rows(),c.config.image_status);
+    await setup.save();await flush();await refresh();if(scope!==key)return;
+    const c=context(),suggestions=suggestedRows(imageGroups(),rows(),c.config.image_status);
     for(const suggestion of suggestions){if(scope!==key)break;await update(suggestion);added++}
     if(scope===key)$('basic-plan-notice').textContent=added+' suggested set'+(added===1?'':'s')+' added. Choose one or more training images, or use the card arrows. Existing sets were kept.';
    }finally{busy=false;await refresh();render(true)}
   });
   function renderImported(){
-   const c=context(),sig=JSON.stringify(c.images);if(sig===importSignature)return;importSignature=sig;
-   const groups=SegmentationImport.groupImages(c.images),host=$('seg-imported-images');host.replaceChildren();
+   const c=context(),groups=imageGroups(),sig=JSON.stringify(groups);if(sig===importSignature)return;importSignature=sig;
+   const host=$('seg-imported-images');host.replaceChildren();
    for(const group of groups){
-    const section=node('section',undefined,'seg-imported-group'),heading=node('h3',group.sample+' · '+(group.condition||'Unspecified condition')+' · '+group.images.length);
+    const section=node('section',undefined,'seg-imported-group'),heading=node('h3',(group.label||group.sample+' · '+(group.condition||'Unspecified condition'))+' · '+group.images.length+' image'+(group.images.length===1?'':'s'));
     section.append(heading);if(group.conflict){const warning=node('p','Conflicting condition metadata · review before building a set','hint');warning.title=group.evidence;section.append(warning)}
     const grid=node('div',undefined,'seg-imported-grid');
     for(const image of group.images){
@@ -153,12 +155,12 @@
   function render(force=false){
    const c=context(),basic=c.workflow?.mode==='basic',nextScope=JSON.stringify(c.selection||[c.workflow?.project,c.workflow?.name]);if(scope!==nextScope){focusedRow='';scope=nextScope;signature='';guideSignature='';importSignature='';$('basic-training-notice').textContent='';$('basic-plan-notice').textContent=''}
    $('advanced-prepare-empty').hidden=basic||c.mode!=='prepare'||Boolean(c.sid);$('basic-plan').hidden=!basic||c.mode!=='prepare';$('basic-import-stage').hidden=c.mode!=='import';
-   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study · grouped by sample and condition. Select a card to review its details.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;renderImported();
+   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study · '+(basic?'grouped using Prepare settings.':'grouped by sample and condition.')+' Select a card to review its details.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;$('basic-import-grouping').hidden=!basic;setup.render();renderImported();
    $('basic-current-image').textContent=c.config.studies.find(i=>i.id===c.sid)?.name||'Choose an image in Prepare';
    const navigation=navigationImages(),index=navigation.indexOf(c.sid);$('basic-image-prev').disabled=index<=0;$('basic-image-next').disabled=index<0||index>=navigation.length-1;$('basic-image-details').disabled=!c.sid;
    renderGuide();if(!basic)return;
    const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
-   const groups=SegmentationImport.groupImages(c.images),suggestions=suggestedRows(groups,rows(),c.config.image_status);
+   const groups=imageGroups(),suggestions=suggestedRows(groups,rows(),c.config.image_status);
    $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!suggestions.length;$('basic-build-sets').title=suggestions.length+' unplanned groups · prefers images with strokes; review selections before training';
    $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
    const shared=imageUses(rows());
@@ -172,7 +174,7 @@
        const description='Selected for '+uses.length+' classifiers: '+uses.join('; ')+'.';
        const badge=node('button',uses.length+'×','seg-shared-image-badge'),popup=node('span',description,'settings-help-popup');
        badge.type='button';badge.setAttribute('aria-label',description);popup.setAttribute('role','tooltip');
-       if(uses.length>1)help.append(badge,popup);const badges=node('span',undefined,'seg-card-badges');wrapper.append(chip,badges);badges.append(help);if(self){const tag=node('span','S','seg-self-badge');tag.tabIndex=0;tag.title='Self-applied automatically. Exports can exclude training-image results.';tag.setAttribute('aria-label',tag.title);badges.append(tag)}
+       if(uses.length>1)help.append(badge,popup);const badges=node('span',undefined,'seg-card-badges');wrapper.append(chip,badges);badges.append(help);if(self)badges.append(SegmentationImagePreview.badge('S','Self-applied automatically: this image trains and receives the same classifier. These results help refine training; they are not independent validation. Exclude them using Include self-applied results in Output before exporting.'))
        const move=button(field==='training_images'?'→':'←',async()=>{if(busy)return;busy=true;render(true);try{await update({row:row.id,revision:row.revision,...moveImage(row,id,field)});await refresh()}finally{busy=false;render(true)}});
        move.className='seg-card-move';move.title='Move '+(image?.name||'image')+(field==='training_images'?' to Apply to':' to Train on')+(s.model?' · retraining will be needed':'');move.setAttribute('aria-label',move.title);move.disabled=busy||Boolean(s.job);wrapper.append(move);chips.append(wrapper);
      }
@@ -181,7 +183,7 @@
      if(field==='training_images'){
       if(!s.model&&!s.job)actions.append(button('Remove row',async()=>{await update({row:row.id,revision:row.revision,remove:true});await refresh()}));
       const group=groups.find(g=>g.images.some(i=>i.id===row.training_images[0])),same=group&&row.training_images.every(id=>group.images.some(i=>i.id===id));
-      cell.append(actions,node('small','Set '+(index+1)+(same?' · '+group.sample+' / '+(group.condition||'Unspecified'):'')+' · '+s.status,'seg-basic-row-status'));
+      cell.append(actions,node('small','Set '+(index+1)+(same?' · '+(group.label||group.sample+' / '+(group.condition||'Unspecified')):'')+' · '+s.status,'seg-basic-row-status'));
      }else cell.append(actions,node('small',s.model?s.applied+' / '+s.targets.length+' results use v'+s.model.number+' (latest)':'Training images are also applied automatically','seg-basic-row-status'));
 
     }
@@ -193,6 +195,7 @@
   for(const[id,step]of [['basic-image-prev',-1],['basic-image-next',1]])$(id).onclick=guard(async()=>{const ids=navigationImages(),i=ids.indexOf(context().sid),id=ids[i+step];if(id)await openImage(id)});
   $('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
   $('basic-image-details').onclick=()=>$('field-details').click();$('basic-back-prepare').onclick=() =>setMode('prepare');$('basic-import-next').onclick=()=>setMode('prepare');
+  $('basic-import-grouping').onclick=()=>{setMode('prepare');$('seg-grouping').open=true;$('seg-group-sample').focus()};
   return{render,activeModel:()=>rowState(activeRow()||{},context().config).model,openSettings:async()=>{const row=activeRow();if(row?.training_images.length&&context().sid!==row.training_images[0])await label(row,row.training_images[0]);$('training-settings').showPopover()},enterTraining:async()=>{const row=activeRow()||rows().find(r=>r.training_images.length);if(row)await label(row);else setMode('prepare')},trainCurrent:()=>{const row=activeRow();if(!row||!row.training_images.includes(context().sid))throw new Error('Add this image to a training row first.');return trainAll()}};
  }};
 })();

@@ -56,7 +56,7 @@
  }
  if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,samplePlan,memberships,groupImages};
  if(typeof document==='undefined')return;
- window.SegmentationImport={groupImages,mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
+ window.SegmentationImport={groupImages,inferSample,inferCondition,mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
   const $=id=>document.getElementById(id),dialog=$('seg-image-browser');
   const samplePicker=SegmentationGrouping.mount($('seg-folder-sample'),()=>({images:context().images||[],project:context().project,study:$('seg-folder-study').value}));
   $('seg-folder-study').addEventListener('input',()=>samplePicker.refresh());

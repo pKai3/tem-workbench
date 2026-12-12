@@ -118,6 +118,30 @@ class Workflows:
         project, name = group_path(image)[:2]
         return self.store.index.get('study_workflows', {}).get(self.key(project, name), {})
 
+    def update_grouping(self, project, name, body):
+        rules = body.get('rules')
+        allowed = {'magnification', 'voltage_kv', 'working_distance', 'probe', 'acquisition_date', 'condition'}
+        if (not isinstance(rules, dict) or type(rules.get('sample')) is not bool
+                or type(rules.get('conditions')) is not bool or not isinstance(rules.get('fields'), list)
+                or any(not isinstance(f, str) or f not in allowed for f in rules['fields'])
+                or len(set(rules['fields'])) != len(rules['fields'])):
+            raise ValueError('Choose valid sample and condition grouping fields.')
+        with self.store.lock:
+            key = self.key(project, name)
+            record = self.store.index.get('study_workflows', {}).get(key)
+            if not record or record.get('mode') != 'basic' or key in self.store.index.get('deleted_studies', {}):
+                raise ValueError('Choose an active Basic study.')
+            if body.get('revision', 0) != record.get('grouping_revision', 0):
+                raise ValueError('Grouping changed in another window. Reload before editing it.')
+            before = copy.deepcopy(record)
+            try:
+                record['grouping_rules'] = {k: copy.deepcopy(rules[k]) for k in ('sample', 'conditions', 'fields')}
+                record['grouping_revision'] = record.get('grouping_revision', 0) + 1
+                self.store.save_index()
+            except Exception:
+                record.clear(); record.update(before); raise
+            return dict(rules=copy.deepcopy(record['grouping_rules']), revision=record['grouping_revision'])
+
     def create(self, project, name):
         project, name = str(project).strip(), str(name).strip()
         if not project: raise ValueError('Choose a project for the basic study.')

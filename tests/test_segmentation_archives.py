@@ -47,7 +47,8 @@ class StudyArchiveTests(unittest.TestCase):
         self.store.index['study_workflows'] = {Workflows.key('p1','Study'):
             dict(project='p1', name='Study', mode='basic', training_image=self.sid,
                  classifier_rows=[dict(id='row',name='Set',classifier_id='family',training_images=[self.sid],apply_images=[self.sid],revision=1)],
-                 model_ref={'image':self.sid,'version':vid})}
+                 model_ref={'image':self.sid,'version':vid}, grouping_revision=2,
+                 grouping_rules={'sample':False,'conditions':True,'fields':['magnification','voltage_kv']})}
         self.store.index['classifier_assignments'] = {Classifiers.key(['p1','Study']): {'family':'family','follow_latest':True}}
         self.store.save_index()
         self.zip = self.root / 'study.zip'
@@ -84,6 +85,8 @@ class StudyArchiveTests(unittest.TestCase):
         self.assertEqual(workflow['mode'],'basic'); self.assertTrue(workflow['imported'])
         self.assertEqual(workflow['training_image'],imported)
         self.assertEqual(workflow['model_ref'],effective['ref'])
+        self.assertEqual(workflow['grouping_rules'],{'sample':False,'conditions':True,'fields':['magnification','voltage_kv']})
+        self.assertEqual(workflow['grouping_revision'],2)
         row=workflow['classifier_rows'][0]
         self.assertNotEqual(row['id'],'row');self.assertNotEqual(row['classifier_id'],'family')
         self.assertEqual(row['training_images'],[imported]);self.assertEqual(row['apply_images'],[imported])

@@ -609,6 +609,27 @@ class SegmentationTests(unittest.TestCase):
         restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertEqual(restarted.workflows.get(restarted.store.study(self.sid))['mode'],'basic')
 
+    def test_basic_grouping_persists_without_changing_training_sets(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.workflows.create('project','Grouping')
+        record=service.workflows.records()[0]
+        rules=dict(sample=True, conditions=True, fields=['magnification','voltage_kv'])
+        result=service.api('study-grouping',dict(project='project',name='Grouping',revision=0,rules=rules))
+        self.assertEqual(result['revision'],1)
+        self.assertEqual(service.workflows.records()[0].get('classifier_rows'),record.get('classifier_rows'))
+        restarted=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual(restarted.workflows.records()[0]['grouping_rules'],rules)
+        with self.assertRaisesRegex(ValueError,'another window'):
+            service.api('study-grouping',dict(project='project',name='Grouping',revision=0,rules=rules))
+        for invalid in [dict(rules,fields=['unknown']),dict(rules,sample='yes'),dict(rules,fields=['probe','probe'])]:
+            with self.assertRaisesRegex(ValueError,'valid sample'):
+                service.api('study-grouping',dict(project='project',name='Grouping',revision=1,rules=invalid))
+        with patch.object(service.store,'save_index',side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                service.api('study-grouping',dict(project='project',name='Grouping',revision=1,rules=dict(rules,sample=False)))
+        self.assertEqual(service.workflows.records()[0]['grouping_rules'],rules)
+        self.assertEqual(service.workflows.records()[0]['grouping_revision'],1)
+
     def test_basic_rows_persist_and_allow_pooled_training(self):
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'));service.thread=SimpleNamespace(is_alive=lambda:True)
         service.workflows.create('project','Plan')

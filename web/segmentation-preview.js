@@ -42,7 +42,17 @@
  document.addEventListener('pointerdown',hide,true);document.addEventListener('click',hide,true);
  document.addEventListener('keydown',event=>{if(event.key==='Escape')hide()});
  document.addEventListener('scroll',hide,true);window.addEventListener('resize',hide);window.addEventListener('blur',hide);
- window.SegmentationImagePreview={attach(target,image){
+ let badgeSequence=0;
+ function badge(text,description,css='seg-self-badge'){
+  const wrapper=document.createElement('span'),button=document.createElement('button'),tip=document.createElement('span');
+  wrapper.className='seg-badge-help';button.type='button';button.className=css;button.textContent=text;button.setAttribute('aria-label',description);
+  tip.className='seg-badge-popup';tip.id='seg-badge-help-'+(++badgeSequence);tip.popover='auto';tip.setAttribute('role','tooltip');tip.textContent=description;button.setAttribute('aria-describedby',tip.id);
+  const show=()=>{if(!tip.matches(':popover-open'))tip.showPopover();const r=button.getBoundingClientRect(),box=tip.getBoundingClientRect();tip.style.left=Math.max(8,Math.min(r.left,innerWidth-box.width-8))+'px';tip.style.top=(r.bottom+box.height+8<innerHeight?r.bottom+6:Math.max(8,r.top-box.height-6))+'px'};
+  const close=()=>{if(tip.matches(':popover-open'))tip.hidePopover()};
+  button.onpointerenter=show;button.onfocus=show;button.onclick=e=>{e.stopPropagation();show()};button.onpointerleave=()=>{if(document.activeElement!==button)close()};button.onblur=close;
+  wrapper.append(button,tip);return wrapper;
+ }
+ window.SegmentationImagePreview={badge,attach(target,image){
   target.dataset.previewImage=image.id;target.dataset.previewTitle=image.name;target.dataset.previewMetadata=image.width+' × '+image.height+' px';
   const thumbnail=document.createElement('img'),label=document.createElement('span');
   thumbnail.className='seg-image-thumb';thumbnail.alt='';thumbnail.loading='lazy';thumbnail.decoding='async';thumbnail.width=56;thumbnail.height=44;
