@@ -94,4 +94,6 @@ assert.equal(classifierName(naming,{id:'second'}),'Training set 2','Untrained se
 naming.classifier_rows[0].name='Low magnification';naming.classifier_rows[0].name_customized=true;
 assert.equal(rowName(naming.classifier_rows[0],0),'Low magnification');
 assert.equal(classifierName(naming,{id:'old',name:'Old model name'}),'Low magnification','Saved model labels do not replace the editable set name');
-assert.equal(classifierName(naming,{id:'retired',name:'Previous model'}),'Previous model');
+assert.equal(classifierName(naming,{id:'retired',name:'Confusing image name'}),'Training set 1');
+const archived=[{id:'retired',scope:['p','s']},{id:'other',scope:['p','s']}];
+assert.equal(classifierName(naming,archived[1],archived),'Training set 2','Separate retired classifiers remain distinguishable');

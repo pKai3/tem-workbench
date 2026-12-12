@@ -15,7 +15,7 @@
    const inputs=model?.training_images?.map(i=>i.image_id)||[];
    const progress=config.jobs?.find(j=>j.study===image.id&&key(j.model_ref)===key(ref)&&['queued','running'].includes(j.state));
    cards.set(id,{id,image,family,model,ref,result,predictions,plannedInputs,progress:progress?progress.state:null,
-    displayName:workflow?.mode==='basic'?basicNames.classifierName(workflow,family):null,self_applied:result?result.self_applied:inputs.length?inputs.includes(image.id):undefined});
+    displayName:workflow?.mode==='basic'?basicNames.classifierName(workflow,family,config.classifiers):null,self_applied:result?result.self_applied:inputs.length?inputs.includes(image.id):undefined});
   }
   if(workflow?.mode==='basic'){
    for(const row of workflow.classifier_rows||[]){
@@ -56,7 +56,11 @@
   const preferences=new Map(),historical=new Map(),groups=new Map(),byId=new Map();
   const toolbar=node('div',undefined,'seg-row seg-output-toolbar'),filter=node('label',undefined,'seg-check'),check=node('input');check.type='checkbox';check.checked=true;filter.append(check,node('span','Include self-applied results'));
   const navigation=select('Navigation',[['trackpad','Trackpad'],['mouse','Mouse']]);navigation.input.value=SegmentationViewer.getNavigation();navigation.input.onchange=()=>SegmentationViewer.setNavigation(navigation.input.value);window.addEventListener('segmentation-navigation',e=>navigation.input.value=e.detail);
-  const counts=node('span',undefined,'seg-output-counts'),exportButton=button('Export…',openExport);toolbar.append(node('strong','Application outputs'),filter,counts,navigation.wrap,exportButton);
+  const sizeLabel=node('label','Image size','seg-output-size'),sizeSlider=node('input'),sizeValue=node('output');sizeSlider.type='range';sizeSlider.min=75;sizeSlider.max=250;sizeSlider.step=5;sizeSlider.setAttribute('aria-label','Output image size');
+  let imageSize=150;try{const saved=Number(localStorage.getItem('tem-segmentation-output-size'));if(saved>=75&&saved<=250)imageSize=saved}catch{}sizeSlider.value=imageSize;
+  function resizeImages(){const value=Number(sizeSlider.value);host.style.setProperty('--seg-output-width',360*value/100+'px');sizeValue.textContent=value+'%';sizeSlider.setAttribute('aria-valuetext',value+' percent');try{localStorage.setItem('tem-segmentation-output-size',String(value))}catch{}}
+  sizeSlider.oninput=resizeImages;sizeLabel.append(sizeSlider,sizeValue);resizeImages();
+  const counts=node('span',undefined,'seg-output-counts'),exportButton=button('Export…',openExport);toolbar.append(node('strong','Application outputs'),filter,counts,sizeLabel,navigation.wrap,exportButton);
   const empty=node('p',undefined,'seg-output-empty'),grid=node('div',undefined,'seg-output-groups'),summary=node('details',undefined,'seg-output-summary');summary.open=true;
   const plotControls=node('div',undefined,'seg-row'),plotSet=select('Training set',[['','All training sets']]),plotPhase=select('Plot phase',[['','Selected phase per image'],['*','All phases']]);plotControls.append(plotSet.wrap,plotPhase.wrap);
   const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');chart.setAttribute('role','img');

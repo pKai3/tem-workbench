@@ -1,10 +1,13 @@
-# TEM Workbench 1.0.44
+# TEM Workbench — next release
 
-- Add multiple movable square or circular FFT insets to map exports, with connecting lines and editable names. Use the current selection, choose a region directly in the export popup, or reuse a saved selection.
-- Preview FFT changes live while moving a region. Customize overlays using the main FFT viewer's controls, apply changes to all FFTs or one inset, and reuse phase colours. Small inset scale bars fit their shape; square scale bars sit at the bottom right.
-- Save each image's complete export configuration, including FFT regions, placement, names, processing and overlay choices. Applied names and regions also sync to Saved selections.
-- Automatically save the latest successful interactive map for each image and restore it after restarting Workbench. Preserve ordinary cached fits for reweighting and retain the previous completed map if a replacement fails or is cancelled. Clear grid removes the saved map; save and restore failures offer Retry.
+- Add the guided **Segmentation** workspace: **Import → Prepare → Train → Output → Compare**. Import multiple images, review metadata and calibration, group by sample/conditions, and prepare explicit training/application sets with thumbnails.
+- Train one classifier from one or several labelled images. Autosave strokes, refine training overlays, reuse unchanged training/predictions, and apply ready classifiers to their selected images. Self-applied and shared images are identified clearly.
+- Review outputs grouped by training set, with independent masks, probability cutoffs, area fractions and fullscreen controls. Loaded images stay stable during scrolling and background completion. Larger previews have a remembered size slider.
+- Compare 2–4 results with training-set grouped image selectors, linked navigation for one image and optional linked zoom across different images. Export calibrated masks, overlays, area data, portable comparison HTML, or a complete study with dependencies; import a study into a chosen project.
+- Release the simplified study workflow only. Advanced controls, promotion and Advanced-study entry points are hidden; existing Advanced data is not automatically deleted by an update.
+- Repair desktop Python environments left stale after a Git pull, including missing **xraylib** or **lzokay**. A requirements-file change makes older installed updaters rebuild once; future updates verify installed package versions before reusing an environment. Existing environments remain available for rollback until the update succeeds.
+- Share the compact Workbench header and project source/output settings across modes. Segmentation and Figures use the same image browser and metadata preparation.
 
-Ordinary, adaptive, overlapping and PCA/NMF main maps are retained. Detailed PCA/NMF component spectra remain session data and require a new run after restart. Source microscopy files and numerical fitting algorithms are unchanged.
+Fiji with Trainable Weka Segmentation is required for training and application. Saved results can be reviewed without it. Native macOS Fiji workflows have been exercised; native Windows Fiji execution remains to be verified.
 
-Use **Check for updates → Install update and restart**.
+Use **Check for updates → Install update and restart**. The first update may take longer while its Python environment is rebuilt.

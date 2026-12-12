@@ -4,7 +4,14 @@
  const refKey=ref=>ref?ref.image+'/'+ref.version:'';
  function commonClasses(entries){return entries.length?entries[0].classes.filter(c=>entries.every(e=>e.classes.includes(c))):[]}
  function uniqueResults(entries){const groups=new Map();for(const e of entries){const key=e.image+'/'+(e.model_sha256||refKey(e.model_ref)||e.version);groups.set(key,e)}return [...groups.values()]}
- if(typeof module==='object')module.exports={commonClasses,uniqueResults};
+ function groupedResults(entries,catalog,workflow,name){
+  const groups=new Map(),rows=workflow?.classifier_rows||[];
+  for(const entry of entries){const key=refKey(entry.model_ref)||refKey(entry),family=catalog.find(f=>f.versions.some(v=>refKey(v.ref)===refKey(entry.model_ref)));let group=groups.get(key);
+   if(!group){const index=rows.findIndex(r=>r.classifier_id===family?.id);group={key,label:name(entry.model_ref),order:index>=0?index:rows.length+Math.max(0,catalog.indexOf(family)),entries:[]};groups.set(key,group)}group.entries.push(entry);
+  }
+  return [...groups.values()].sort((a,b)=>a.order-b.order).map(g=>({...g,entries:g.entries.slice().sort((a,b)=>a.imageName.localeCompare(b.imageName,undefined,{numeric:true}))}));
+ }
+ if(typeof module==='object')module.exports={commonClasses,uniqueResults,groupedResults};
  if(typeof document==='undefined')return;
  window.SegmentationCompare={mount({context,api,name,onChange}){
   const $=id=>document.getElementById(id),letters=['A','B','C','D'];let selection=[],signature='',studyKey='';const modes=new Map();
@@ -19,7 +26,7 @@
    if(nextKey!==studyKey){studyKey=nextKey;$('comparison-mode').value=modes.get(studyKey)||(contextNow.basic?'different':'same');$('comparison-classifier').value='';selection=[]}
    const c=scope(),same=$('comparison-mode').value==='same',count=Number($('comparison-count').value),all=entries();
    const sig=JSON.stringify([c.sid,same,count,all,c.config.classifiers,c.workflow?.classifier_rows]);if(!force&&sig===signature)return;signature=sig;
-   const current=$('comparison-classifier').value,rows=same?c.config.classifiers.filter(f=>f.versions.some(v=>all.some(e=>refKey(e.model_ref)===refKey(v.ref)))).map(f=>[f.id,c.basic?SegmentationBasic.classifierName(c.workflow,f):f.name.replace(/ · saved classifiers$/,'')]):[...new Map(all.map(e=>[refKey(e.model_ref),[refKey(e.model_ref),name(e.model_ref)]])).values()];
+   const current=$('comparison-classifier').value,rows=same?c.config.classifiers.filter(f=>f.versions.some(v=>all.some(e=>refKey(e.model_ref)===refKey(v.ref)))).map(f=>[f.id,c.basic?SegmentationBasic.classifierName(c.workflow,f,c.config.classifiers):f.name.replace(/ · saved classifiers$/,'')]):[...new Map(all.map(e=>[refKey(e.model_ref),[refKey(e.model_ref),name(e.model_ref)]])).values()];
    options($('comparison-classifier'),[['',c.basic?'All training sets':same?'All families':'Any classifier'],...rows],current);$('comparison-classifier-label').firstChild.textContent=c.basic?'Training set':'Classifier';
    const available=filtered(),used=new Set();selection=Array.from({length:count},(_,i)=>{
     let entry=available.find(e=>refKey(e)===selection[i]&&!used.has(same?refKey(e):e.image));
@@ -29,7 +36,9 @@
    const host=$('comparison-choices');host.replaceChildren();
    selection.forEach((value,i)=>{
     const label=node('label',letters[i]),select=node('select');label.className='seg-comparison-choice';select.setAttribute('aria-label',letters[i]+' comparison result');
-    options(select,[['','Choose '+(same?'another classifier':'an image')],...available.filter(e=>refKey(e)===value||!selection.some((other,j)=>j!==i&&(same?other===refKey(e):available.find(x=>refKey(x)===other)?.image===e.image))).map(e=>[refKey(e),(same?'':e.imageName+' · ')+name(e.model_ref)])],value);
+    const eligible=available.filter(e=>refKey(e)===value||!selection.some((other,j)=>j!==i&&(same?other===refKey(e):available.find(x=>refKey(x)===other)?.image===e.image)));
+    if(same)options(select,[['','Choose another classifier'],...eligible.map(e=>[refKey(e),name(e.model_ref)])],value);
+    else{options(select,[['','Choose an image']],'');for(const group of groupedResults(eligible,c.config.classifiers,c.workflow,name)){const optgroup=node('optgroup');optgroup.label=group.label;for(const e of group.entries){const option=node('option',e.imageName);option.value=refKey(e);optgroup.append(option)}select.append(optgroup)}select.value=value;}
     select.onchange=()=>{selection[i]=select.value;renderChannels();onChange()};label.append(select);host.append(label);
    });renderChannels();
   }

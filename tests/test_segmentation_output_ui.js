@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 class Node{
- constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.style={};this.value='';this.hidden=false;this.attrs={};this.classList={add(){},remove(){}}}
+ constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.style={setProperty(k,v){this[k]=v}};this.value='';this.hidden=false;this.attrs={};this.classList={add(){},remove(){}}}
  set textContent(v){this.text=String(v);this.children.forEach(n=>n.parent=null);this.children=[]}get textContent(){return this.text||''}
  append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n)}}
  replaceChildren(...nodes){this.children.forEach(n=>n.parent=null);this.children=[];this.append(...nodes)}
@@ -25,6 +25,8 @@ async function main(){
  const cards=all(host,n=>n.tagName==='article');assert.equal(cards.length,2);assert.equal(cards[0].dataset.outputId,'a/family','Self comes first');
  observer.fn(cards.map(target=>({target,isIntersecting:true})));await tick();
  const canvases=all(host,n=>n.tagName==='canvas');assert.equal(mounts,2);
+ const size=all(host,n=>n.attrs['aria-label']==='Output image size')[0];assert.equal(Number(size.value),150);assert.equal(host.style['--seg-output-width'],'540px');size.value='200';size.oninput();assert.equal(host.style['--seg-output-width'],'720px');assert.equal(mounts,2,'Changing card size retains decoded viewers');assert.deepEqual(all(host,n=>n.tagName==='canvas'),canvases);
+
  for(let i=0;i<5;i++)output.render();assert.equal(mounts,2);assert.equal(destroyed,0);
  observer.fn(cards.map(target=>({target,isIntersecting:false})));await tick();assert.equal(all(host,n=>n.tagName==='canvas').length,2,'Scrolling offscreen retains decoded viewers');
  observer.fn(cards.map(target=>({target,isIntersecting:true})));await tick();assert.equal(requests,2,'Scrolling back does not refetch probability data');

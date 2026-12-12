@@ -2,6 +2,31 @@
 
 Last updated: 12 December 2026
 
+## Simplified Segmentation release — approved 12 December 2026
+
+The user approved releasing the current mode through **Publish Workbench release**, superseding the earlier version/publication deferrals below. Keep the full synthetic and native desktop verification gates. Include the already implemented stale-environment updater repair; the workflow will assign the next patch version after verification.
+
+The published UI exposes only Basic studies, called simply **studies**. Remove promotion and Advanced labels/entry points, filter legacy/Advanced studies from selectors and remembered startup selections, exclude them from the restore list, and reject their archive uploads without registering files. Internal storage and compatibility code remain for potential future work; updating other installations does not delete their data. Current Basic studies, pooled training and their latest models remain available.
+
+Output defaults to 150% of its previous minimum card width and adds a remembered Image size slider (75–250%) without rebuilding loaded viewers. Different-image Compare menus group images by training set. Link zoom shares numeric zoom percentages while keeping panning independent; Fit fits each image separately and does not imply equal physical magnification. The linked state travels in portable comparison HTML. Legacy image-based classifier display labels use numbered Training set names, including the requested **Training set 1**.
+
+The user separately requested permanent deletion of their Advanced studies, explicitly rejecting recoverable removal. Local cleanup is limited to that user's Advanced study records, owned specimen/version folders and associated job/recovery folders, with dependency checks and preservation of original source photos and Basic study files. This is a local user-data action, not an automatic release migration.
+
+Local verification: 883 Python tests ran (14 platform/environment skips); the archive-upload fixture was corrected and all 66 segmentation checks passed. Three filesystem/process-restricted checks passed with the required access. All 89 JavaScript suites pass. Isolated browser checks verified hidden Advanced studies/promotion, grouped Compare menus, linked zoom with independent panning, independent zoom after unlinking, the remembered Output size slider, and portable HTML containing the selected linked-zoom state. The local Advanced cleanup permanently removed five image folders (18 versions) and 15 job/recovery folders; hashes verified all six Basic image folders and original photos unchanged. No recovery copy was made. Publication results follow after the gated workflow completes.
+
+## U-Net promotion — future proposal, not part of this release
+
+Keep the same Import → Prepare → Train → Output → Compare workflow if a U-Net engine is explored. A possible **Promote to U-Net training** action would build a separately identified dataset from reviewed Weka outputs and human corrections, retaining the Weka classifier as the teacher/baseline. It must not present generated masks as independent human ground truth or silently replace the current classifier.
+
+Proposed requirements before implementation:
+
+- Select reviewed images/regions and class definitions explicitly. Preserve original pixels, calibration, crop, teacher model, mask cutoff, corrections and the distinction between human labels and generated labels. Sparse strokes alone are not dense labels: unlabelled pixels need an ignore mask or a deliberately chosen weak-supervision method.
+- Split training/validation/test data by specimen or acquisition group before extracting tiles. Keep neighbouring tiles, replicates and self-applied teacher results out of claims of independent validation. Reserve human-reviewed held-out images and compare against the Weka baseline.
+- Make scale handling explicit: pixel size/magnification, normalization, tile size, overlap and augmentation belong to the saved training recipe. Do not assume matching filenames or linked screen zoom imply matching physical scale.
+- Freeze dataset/model provenance, random seed, software versions and evaluation outputs. Show which images taught the model and which were held out. Retain the existing self-result exclusion in statistics/exports.
+- Evaluate local GPU support and a bounded CPU fallback before promising training speed. Keep large neural-network dependencies optional and separate from the ordinary desktop environment; support cancellable work and resumable checkpoints.
+- Release only after native-platform inference/training checks, reproducible tiled stitching, calibrated exports and held-out quality evaluation. Decide whether this is a separate engine choice or a later promotion step with the user; no automatic conversion or implementation is approved yet.
+
 ## Basic training-set names and stable comparison badges — completed locally 12 December 2026
 
 Basic now presents consistently numbered training sets instead of mixing legacy image/classifier names with new row names. **Rename** beside each set in Prepare saves a custom name, which is reused in Train, Output, Compare, chart labels and shared-image help. Renames validate length, reject stale edits and roll back failed saves. They leave classifier IDs, frozen training inputs, saved models and results unchanged; custom names persist across reloads, archives and unchanged-input grouping rebuilds.

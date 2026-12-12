@@ -118,7 +118,9 @@ class Segmentation:
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
                     'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
-                    'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
+                    'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
+                        {**copy.deepcopy(value), 'mode': self.store.index.get('study_workflows', {}).get(key, {}).get('mode', 'advanced')}
+                        for key, value in deleted.items()],
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
                     'classifiers': catalog,
@@ -854,7 +856,7 @@ class Segmentation:
                     if not chunk: raise ValueError('Study upload was interrupted.')
                     temp.write(chunk); remaining -= len(chunk)
             with self.lock:
-                try: return self.archives.import_study(path, project, name)
+                try: return self.archives.import_study(path, project, name, basic_only=True)
                 except zipfile.BadZipFile as exc: raise ValueError('Choose a valid Workbench study ZIP.') from exc
 
     def api(self, action, body):

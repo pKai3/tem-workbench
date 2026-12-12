@@ -147,13 +147,15 @@ class Archives:
                 if h.hexdigest() != expected: raise ValueError('Study archive file failed verification: ' + name)
             return manifest
 
-    def import_study(self, source, project, name=''):
+    def import_study(self, source, project, name='', *, basic_only=False):
         if not isinstance(project, str) or not project: raise ValueError('Choose a destination project.')
         self.root.mkdir(parents=True, exist_ok=True)
         target = self.root / uuid.uuid4().hex
         target.mkdir()
         try:
             manifest = self._extract(source, target)
+            if basic_only and manifest['workflow'].get('mode') != 'basic':
+                raise ValueError('This archive uses a study workflow unavailable in this release. Its files have not been imported.')
             entries = manifest['images']; ids = {component(e['id']): uuid.uuid4().hex for e in entries}
             if len(ids) != len(entries): raise ValueError('Duplicate image IDs in study archive.')
             families = {}; images = {}; states = []

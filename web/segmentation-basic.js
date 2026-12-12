@@ -3,7 +3,14 @@
  'use strict';
  const refKey=ref=>ref?ref.image+'/'+ref.version:'';
  const rowName=(row,index)=>row?.name_customized?row.name:'Training set '+(index+1);
- function classifierName(workflow,family){const index=workflow?.classifier_rows?.findIndex(r=>(family?.id&&(r.classifier_id===family.id||r.id===family.id)))??-1;return index>=0?rowName(workflow.classifier_rows[index],index):(family?.name||'Unassigned training set').replace(/ · saved classifiers$/,'')}
+ function classifierName(workflow,family,catalog=[]){
+  const rows=workflow?.classifier_rows||[],index=rows.findIndex(r=>family?.id&&(r.classifier_id===family.id||r.id===family.id));
+  if(index>=0)return rowName(rows[index],index);
+  if(!family)return 'Unassigned training set';
+  const previous=catalog.filter(f=>JSON.stringify(f.scope)===JSON.stringify(family.scope)&&!rows.some(r=>r.classifier_id===f.id));
+  const number=previous.findIndex(f=>f.id===family.id);
+  return 'Training set '+(number>=0?number+1:1);
+ }
  const targets=row=>[...new Set([...(row.training_images||[]),...(row.apply_images||[])])];
  const selectTraining=(row,ids)=>({training_images:ids,apply_images:targets(row).filter(id=>!ids.includes(id))});
  function moveImage(row,id,from){

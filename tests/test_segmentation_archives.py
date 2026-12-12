@@ -176,6 +176,17 @@ class StudyArchiveTests(unittest.TestCase):
         result=service.import_study_upload(io.BytesIO(blob),len(blob),'p2')
         self.assertEqual(result['name'],'Study')
 
+    def test_workspace_upload_rejects_advanced_archive_without_importing_files(self):
+        self.store.index['study_workflows'][Workflows.key('p1','Study')]['mode'] = 'advanced'
+        self.store.save_index(); self.export()
+        app=SimpleNamespace(config_path=self.root/'config.json',engine=SimpleNamespace(sources=[{'id':'p1'},{'id':'p2'}]))
+        service=Segmentation(app); self.addCleanup(service.close); service.archives.root=self.root/'appdata'
+        before=copy.deepcopy(service.store.index); blob=self.zip.read_bytes()
+        with self.assertRaisesRegex(ValueError,'unavailable in this release'):
+            service.import_study_upload(io.BytesIO(blob),len(blob),'p2')
+        self.assertEqual(service.store.index,before)
+        self.assertEqual(list(service.archives.root.iterdir()),[])
+
     def test_output_archives_preserve_cutoffs_calibration_provenance_and_self_filter(self):
         target = self.store.create(self.root, 'Field', np.zeros((16,16), np.uint8),
             self.image['calibration'], dict(project_id='p1'), ['Beta','Alpha'])

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const {studyChoices,studyKey}=require('../web/segmentation.js');
+const {studyChoices,studyKey,basicWorkspace}=require('../web/segmentation.js');
 const source=fs.readFileSync('web/segmentation.js','utf8');
 const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return{promise,resolve,reject}};
@@ -10,9 +10,9 @@ function fixture(){
  const $=id=>fields[id]??=(node());
  const images=[['a','p','First','A'],['b','p','First','B'],['c','q','Second','C']].map(([id,project,study,sample])=>({id,name:id,source:{project_id:project},study_group:study,sample,condition:'6k',versions:[],width:32,height:32,calibration:{pixel_width:1,unit:'pixel'}}));
  const context=vm.createContext({console,structuredClone,clearTimeout,encodeURIComponent,Set,Map,
-  $,document:{createElement:()=>node()},studyChoices,studyKey,
+  $,document:{createElement:()=>node()},studyChoices,studyKey,basicWorkspace,
   imageProject:i=>i.source.project_id,groupName:i=>i.study_group,
-  config:{sources:[{id:'p',name:'One'},{id:'q',name:'Two'}],studies:images,jobs:[],study_workflows:[],removed_images:[]},
+  config:{sources:[{id:'p',name:'One'},{id:'q',name:'Two'}],studies:images,jobs:[],study_workflows:[{project:'p',name:'First',mode:'basic'},{project:'q',name:'Second',mode:'basic'}],removed_images:[]},
   sid:'a',pendingStudyId:null,loadGeneration:0,refreshGeneration:0,detail:null,draft:null,raw:null,dirty:false,saving:null,saveTimer:0,editGeneration:0,
   undo:[],redo:[],selectedStrokeIds:new Set(),drag:null,viewer:null,comparisonEpoch:0,selectedClass:0,lastTrainingVersion:'',lastResultVersion:'',lastJobs:'[]',resultCuts:{},
   sourceImages:[],modelUI:null,outputUI:null,SegmentationModels:{trainingBadge:()=>null},
@@ -80,9 +80,9 @@ async function main(){
  // this target image has no new saved version or changed job of its own.
  {
   const f=fixture();let renders=0;f.c.currentWorkflow=()=>({mode:'basic'});f.c.renderVersions=()=>renders++;
-  const poll=f.c.refresh();f.reply(f.requests[0],{...f.c.config,classifiers:[{id:'family',versions:[{number:2}]}]});await poll;
+  const poll=f.c.refresh();f.reply(f.requests[0],{...f.c.config,classifiers:[{id:'family',scope:['p','First'],versions:[{number:2}]}]});await poll;
   assert.equal(renders,1);
-  f.c.pendingStudyId='b';const next=f.c.refresh();f.reply(f.requests[1],{...f.c.config,classifiers:[{id:'family',versions:[{number:3}]}]});await next;
+  f.c.pendingStudyId='b';const next=f.c.refresh();f.reply(f.requests[1],{...f.c.config,classifiers:[{id:'family',scope:['p','First'],versions:[{number:3}]}]});await next;
   assert.equal(renders,1,'Do not redraw the old image while selection is pending');
  }
  // Clearing the selection also supersedes an in-flight image load.
