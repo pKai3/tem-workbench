@@ -37,7 +37,16 @@ Freezing selects the latest completed probability result for every active image 
 
 The default fixed budget is 12 epochs ×32 batches ×4 randomly cropped 256-pixel tiles, with flips and right-angle rotations. The three-level U-Net starts at 16 channels. Each original greyscale specimen is normalized using its own 1st/99th percentiles, clipped to [0,1], with no physical resampling. Training uses unweighted cross-entropy with [ignore_index=255](https://docs.pytorch.org/docs/stable/generated/torch.nn.modules.loss.CrossEntropyLoss.html). The final epoch is used without selecting on B14. The seed, software version, optimizer, model state, RNG state, loss history and run configuration are saved. GPU runs are not promised to be bitwise reproducible. Load only your own checkpoints; the reader uses [`weights_only=True`](https://docs.pytorch.org/docs/stable/generated/torch.load.html).
 
-Inference uses overlapping native-resolution tiles with weighted blending and full edge coverage. Each image gets float `beta-probability.tif`, indexed `labels.png`, a binary `beta-mask.png`, and an original/Weka/U-Net preview. Calibration and source provenance live in the dataset manifest and JSON report; inference TIFFs do not embed physical calibration tags. `report.html` contains comparisons and metrics; keep its image subfolders alongside it. Area excludes ignored pixels; the ordinary Workbench coverage display uses the whole specimen, so denominators differ slightly. Inference timing excludes image loading and report writing. It is not a measured speedup over Fiji.
+Inference uses overlapping native-resolution tiles with weighted blending and full edge coverage. Each image gets float `beta-probability.tif`, indexed `labels.png`, a binary `beta-mask.png`, and an interactive original/Weka/U-Net comparison. Calibration and source provenance live in the dataset manifest and JSON report; inference TIFFs do not embed physical calibration tags. `report.html` embeds lossless PNGs at the complete native pixel dimensions and opens on a held-out image. Use **100%** or zoom further, drag any pane to pan all three, adjust opacity, or switch to binary masks. Fit is only a display zoom: no specimen pixels are discarded. Keyboard arrows pan; +/− zoom; Space temporarily hides masks. PNG downloads retain native dimensions. The viewer works as one HTML file; retain the frozen dataset alongside it if you also need its Original TIFF links. Area excludes ignored pixels; the ordinary Workbench coverage display uses the whole specimen, so denominators differ slightly. Inference timing excludes image loading and report writing. It is not a measured speedup over Fiji.
+
+To refresh a report from existing saved predictions without retraining or inference:
+
+```sh
+.venv-unet/bin/python -m experiments.unet report \
+  --dataset output/unet/trial/dataset --predictions output/unet/trial/predictions
+```
+
+This replaces only the generated `report.html`; the checkpoint, probabilities, labels, frozen inputs and `report.json` measurements stay unchanged. Report generation needs NumPy/Pillow but does not import PyTorch.
 
 ## First local run: 12 December 2026
 

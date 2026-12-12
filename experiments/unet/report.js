@@ -1,0 +1,40 @@
+/* Self-contained, native-pixel scientific review. No network dependencies. */
+(() => {
+ 'use strict';
+ function fitScale(panes,width,height){return Math.min(...panes.map(p=>Math.min(p.width/width,p.height/height)))}
+ function zoomAt(view,factor,anchor,rect,minimum){const scale=Math.max(minimum,Math.min(16,view.scale*factor));return{cx:view.cx+(anchor[0]-rect.width/2)*(1/view.scale-1/scale),cy:view.cy+(anchor[1]-rect.height/2)*(1/view.scale-1/scale),scale}}
+ function overlay(raw,mask,ignored,opacity,binary){const out=new Uint8ClampedArray(raw.length);if(mask.length!==raw.length||ignored.length!==raw.length)throw Error('Image dimensions differ.');for(let i=0;i<raw.length;i+=4){const selected=mask[i]>0,skip=ignored[i]>0,g=raw[i];for(let c=0;c<3;c++)out[i+c]=skip?[210,90,180][c]:binary?(selected?255:0):selected?Math.round(g*(1-opacity)+[0,189,140][c]*opacity):g;out[i+3]=255}return out}
+ if(typeof module==='object')module.exports={fitScale,zoomAt,overlay};
+ if(typeof document==='undefined')return;
+ const $=id=>document.getElementById(id),data=JSON.parse($('report-data').textContent),panels=['original','weka','unet'].map($);
+ let active=null,loaded=null,buffers=[],view={cx:0,cy:0,scale:1},fitted=true,peek=false,epoch=0,frame=0;
+ const context=canvas=>canvas.getContext('2d');
+ function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
+ function minimum(){return active?fitScale(panels.map(c=>c.getBoundingClientRect()),active.width,active.height):1}
+ function fit(){if(!active)return;fitted=true;view={cx:active.width/2,cy:active.height/2,scale:minimum()};schedule()}
+ function zoom(factor,anchor,rect){if(!active||!loaded)return;const bounds=rect||panels[0].getBoundingClientRect();view=zoomAt(view,factor,anchor||[bounds.width/2,bounds.height/2],bounds,Math.min(1,minimum()));fitted=false;schedule()}
+ function draw(){frame=0;if(!active||!loaded)return;const min=minimum();if(fitted)view={cx:active.width/2,cy:active.height/2,scale:min};else view.scale=Math.max(Math.min(1,min),Math.min(16,view.scale));
+  // A shared center keeps the same specimen position aligned in every pane.
+  view.cx=Math.max(0,Math.min(active.width,view.cx));view.cy=Math.max(0,Math.min(active.height,view.cy));
+  panels.forEach((canvas,i)=>{const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1,w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}const ctx=context(canvas);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);ctx.translate(rect.width/2,rect.height/2);ctx.scale(view.scale,view.scale);ctx.translate(-view.cx,-view.cy);ctx.imageSmoothingEnabled=view.scale<1;ctx.drawImage(i===0||peek?loaded.original.image:buffers[i-1],0,0)});
+  $('zoom-value').textContent=(fitted?'Fit · ':'')+(view.scale*100).toFixed(1)+'%';
+ }
+ async function decode(url,width,height){const image=new Image();image.src=url;await image.decode();if(image.naturalWidth!==width||image.naturalHeight!==height)throw Error('Native image dimensions differ.');const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0);return{image,rgba:ctx.getImageData(0,0,width,height).data}}
+ function paint(){if(!loaded)return;const opacity=Number($('opacity').value)/100,binary=$('display').value==='mask';$('opacity-value').textContent=Math.round(opacity*100)+'%';$('opacity').disabled=binary;
+  buffers=['weka','unet'].map(key=>{const canvas=document.createElement('canvas');canvas.width=active.width;canvas.height=active.height;context(canvas).putImageData(new ImageData(overlay(loaded.original.rgba,loaded[key].rgba,loaded.ignored.rgba,opacity,binary),active.width,active.height),0,0);return canvas});schedule();
+ }
+ async function select(index){const token=++epoch;active=data.images[index];loaded=null;buffers=[];peek=false;panels.forEach(c=>context(c).clearRect(0,0,c.width,c.height));$('image').value=String(index);$('status').className='';$('status').textContent='Loading '+active.width+' × '+active.height+' pixels…';$('title').textContent=active.name+' · '+(active.split==='test'?'Held out':'Training')+' · '+active.width+' × '+active.height+' px';
+  const filename=active.name.replace(/[^\w.-]/g,'_');for(const key of ['original','weka','unet']){$(key+'-download').href=active[key];$(key+'-download').download=filename+'_'+key+'.png'}$('tiff-download').hidden=!active.original_tiff;$('tiff-download').href=active.original_tiff||'';$('tiff-download').download=filename+'_original.tif';
+  try{const values=await Promise.all(['original','weka','unet','ignored'].map(key=>decode(active[key],active.width,active.height)));if(token!==epoch)return;loaded=Object.fromEntries(['original','weka','unet','ignored'].map((key,i)=>[key,values[i]]));paint();fit();$('status').textContent='Full resolution · pan and zoom are linked across all three panels.'}catch(e){if(token===epoch){$('status').className='error';$('status').textContent=e.message}}
+ }
+ data.images.forEach((r,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=r.name+' · '+(r.split==='test'?'Held out':'Training');$('image').append(o)});$('image').onchange=()=>select(Number($('image').value));document.querySelectorAll('[data-image]').forEach(b=>b.onclick=()=>{select(Number(b.dataset.image));$('viewer').scrollIntoView({block:'start'})});
+ $('weka-title').textContent='Weka Beta ≥'+data.teacher_cutoff+'%';$('fit').onclick=fit;$('native').onclick=()=>{if(active){fitted=false;view.scale=1;schedule()}};$('zoom-in').onclick=()=>zoom(2);$('zoom-out').onclick=()=>zoom(.5);$('opacity').oninput=$('display').onchange=paint;
+ $('focus').onclick=()=>{const on=document.body.classList.toggle('focus-view');$('focus').textContent=on?'Exit expanded view':'Expand view';$('focus').setAttribute('aria-pressed',String(on));schedule()};
+ panels.forEach(canvas=>{let drag=null;canvas.onpointerdown=e=>{if(e.button!==0||!loaded)return;canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY]};canvas.onpointermove=e=>{if(!loaded)return;const rect=canvas.getBoundingClientRect();if(drag){view.cx-=(e.clientX-drag[0])/view.scale;view.cy-=(e.clientY-drag[1])/view.scale;drag=[e.clientX,e.clientY];fitted=false;schedule()}const x=Math.floor(view.cx+(e.clientX-rect.left-rect.width/2)/view.scale),y=Math.floor(view.cy+(e.clientY-rect.top-rect.height/2)/view.scale);$('coordinates').textContent=x>=0&&x<active.width&&y>=0&&y<active.height?'x '+x+' · y '+y:''};canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=()=>drag=null;
+  canvas.addEventListener('wheel',e=>{if(!loaded)return;e.preventDefault();const rect=canvas.getBoundingClientRect(),unit=e.deltaMode===1?16:e.deltaMode===2?rect.height:1;if(e.ctrlKey||e.metaKey||e.shiftKey)zoom(Math.exp(-e.deltaY*unit*.01),[e.clientX-rect.left,e.clientY-rect.top],rect);else{view.cx+=e.deltaX*unit/view.scale;view.cy+=e.deltaY*unit/view.scale;fitted=false;schedule()}},{passive:false});
+  canvas.onkeydown=e=>{if(!loaded)return;if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-','0'].includes(e.key)){e.preventDefault();if(e.key==='0'){fit();return}if(['+','=','-'].includes(e.key)){zoom(e.key==='-'?.5:2);return}const distance=80/view.scale;view.cx+=(e.key==='ArrowLeft'?-distance:e.key==='ArrowRight'?distance:0);view.cy+=(e.key==='ArrowUp'?-distance:e.key==='ArrowDown'?distance:0);fitted=false;schedule()}};
+  new ResizeObserver(schedule).observe(canvas);
+ });
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('focus-view'))$('focus').click();if(e.code==='Space'&&!e.target.closest('input,select,button,summary,a')){e.preventDefault();peek=true;schedule()}});document.addEventListener('keyup',e=>{if(e.code==='Space'){peek=false;schedule()}});window.addEventListener('blur',()=>{peek=false;schedule()});
+ select(Math.max(0,data.images.findIndex(r=>r.split==='test')));
+})();

@@ -1,4 +1,4 @@
-"""python -m experiments.unet freeze|train|predict --help"""
+"""python -m experiments.unet freeze|train|predict|report --help"""
 import argparse
 from .data import freeze
 
@@ -14,8 +14,12 @@ def main():
     p.add_argument('--device',choices=['auto','cpu','mps','cuda'],default='auto');p.add_argument('--threads',type=int,default=4)
     p=commands.add_parser('predict');p.add_argument('--dataset',required=True);p.add_argument('--checkpoint',required=True);p.add_argument('--output',required=True)
     p.add_argument('--device',choices=['auto','cpu','mps','cuda'],default='auto');p.add_argument('--threads',type=int,default=4)
+    p=commands.add_parser('report',help='Rebuild the full-resolution viewer from saved outputs, without inference');p.add_argument('--dataset',required=True);p.add_argument('--predictions',required=True)
     args=parser.parse_args()
     if args.command=='freeze':freeze(args)
+    elif args.command=='report':
+        from .report import build_report
+        print(build_report(args.dataset,args.predictions),flush=True)
     else:
         from .run import train,predict
         (train if args.command=='train' else predict)(args)

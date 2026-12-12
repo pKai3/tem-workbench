@@ -1,14 +1,14 @@
 """Bounded fitting and native-resolution inference; held-out labels never select a model."""
 from pathlib import Path
-import html
 import json
 import random
 import time
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 import torch
 from .data import IGNORE, load_dataset, normalize, sha, write
 from .network import UNet
+from .report import build_report
 
 
 def device_for(name):
@@ -92,16 +92,6 @@ def metrics(prediction,labels):
         teacher_beta_area_percent=100*ratio(tp+fn,valid.sum()) if valid.any() else None,
         unet_beta_area_percent=100*ratio(tp+fp,valid.sum()) if valid.any() else None)
 
-def preview(image,labels,prediction,path,teacher_cutoff=50):
-    raw=np.repeat(np.rint(image*255).astype('uint8')[...,None],3,axis=2);views=[]
-    for title,mask in [('Original',None),(f'Weka Beta >={teacher_cutoff:g}%',labels==1),('U-Net Beta >=50%',prediction>=.5)]:
-        rgb=raw.copy()
-        if mask is not None:
-            rgb[mask]=np.rint(rgb[mask]*.45+np.array([0,189,140])*.55).astype('uint8')
-            rgb[labels==IGNORE]=np.array([210,90,180])
-        frame=Image.fromarray(rgb);frame.thumbnail((640,480));panel=Image.new('RGB',(640,510),(22,28,35));panel.paste(frame,(0,30));ImageDraw.Draw(panel).text((10,8),title,fill='white');views.append(panel)
-    montage=Image.new('RGB',(1920,510));[montage.paste(v,(i*640,0)) for i,v in enumerate(views)];montage.save(path)
-
 def predict(args):
     manifest=load_dataset(args.dataset);checkpoint=torch.load(args.checkpoint,map_location='cpu',weights_only=True);config=checkpoint['config']
     if config['dataset_sha256']!=sha(Path(args.dataset)/'manifest.json'):raise ValueError('Checkpoint belongs to a different frozen dataset.')
@@ -115,17 +105,10 @@ def predict(args):
         # Indexed labels preserve exclusion/ignore; the beta-only mask is a separate binary image.
         predicted=(probability>=.5).astype(np.uint8);predicted[labels==IGNORE]=IGNORE
         Image.fromarray(predicted).save(target/'labels.png');Image.fromarray(((predicted==1)*255).astype(np.uint8)).save(target/'beta-mask.png')
-        preview(image,labels,probability,target/'comparison.jpg',manifest.get('recipe',{}).get('beta_cutoff',50))
         result={k:row[k] for k in ['id','name','sample','split','calibration','teacher_self_applied']}
-        result.update(metrics(probability,labels),inference_seconds=seconds,preview=row['id']+'/comparison.jpg');rows.append(result)
+        result.update(metrics(probability,labels),inference_seconds=seconds);rows.append(result)
         print(json.dumps(result),flush=True)
     report=dict(schema='tem-unet-trial-report-v1',meaning='Agreement with frozen Weka pseudo-labels; not accuracy against independently reviewed ground truth',
                 dataset_sha256=config['dataset_sha256'],checkpoint_sha256=sha(args.checkpoint),device=str(device),config=config,results=rows)
     write(output/'report.json',report)
-    content=['<!doctype html><meta charset="utf-8"><title>Beta U-Net trial</title><style>body{font:16px system-ui;max-width:1500px;margin:32px auto;padding:0 20px;background:#141c25;color:#eee}img{width:100%}table{border-collapse:collapse}td,th{padding:10px;border:1px solid #567}</style><h1>Beta U-Net trial</h1><p>'+html.escape(report['meaning'])+'. Held-out samples: '+html.escape(', '.join(sorted({r['sample'] for r in rows if r['split']=='test'})))+'. Split before tiling; fixed final epoch. Magenta pixels are impurities excluded from fitting and metrics. Area uses material pixels only.</p>']
-    content.append('<table><tr><th>Image</th><th>Split</th><th>Beta Dice</th><th>Beta IoU</th><th>Weka Beta area</th><th>U-Net Beta area</th><th>Inference</th></tr>')
-    for r in rows:
-        content.append('<tr>'+''.join('<td>'+html.escape(str(v))+'</td>' for v in [r['name'],r['split'],round(r['beta_dice'],4) if r['beta_dice'] is not None else 'n/a',round(r['beta_iou'],4) if r['beta_iou'] is not None else 'n/a',f"{r['teacher_beta_area_percent']:.2f}%",f"{r['unet_beta_area_percent']:.2f}%",f"{r['inference_seconds']:.2f}s"] )+'</tr>')
-    content.append('</table>')
-    for r in rows:content.append('<h2>'+html.escape(r['name']+' · '+r['split'])+'</h2><img src="'+r['preview']+'">')
-    (output/'report.html').write_text('\n'.join(content));print('Report: '+str(output/'report.html'),flush=True)
+    print('Report: '+str(build_report(args.dataset, output)),flush=True)
