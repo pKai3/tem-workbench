@@ -375,13 +375,34 @@
  for(const b of document.querySelectorAll('[data-tool]'))b.onclick=()=>{tool=b.dataset.tool;if(tool!=='select'){selectedStrokeIds=new Set();selectionControls()}for(const x of document.querySelectorAll('[data-tool]'))x.setAttribute('aria-pressed',String(x===b));requestDraw()};
  $('fit').onclick=fit;$('native').onclick=()=>{view.scale=1;view.fit=false;requestDraw()};$('zoom-in').onclick=()=>zoom(1.5);$('zoom-out').onclick=()=>zoom(1/1.5);$('show-strokes').onchange=requestDraw;
  $('undo').onclick=()=>{if(!editable()||!undo.length)return;redo.push(editSnapshot());restoreEdit(undo.pop())};$('redo').onclick=()=>{if(!editable()||!redo.length)return;undo.push(editSnapshot());restoreEdit(redo.pop())};
+ let savingClasses=false;
+ function commitClassNames(){
+  const inputs=[...$('class-table-body').querySelectorAll('input')],names=inputs.map(input=>input.value.trim());
+  for(const [index,name]of names.entries()){
+   if(!name||name.length>80){inputs[index].focus();throw new Error('Use a class name of 1–80 characters.')}
+   if(names.indexOf(name)!==index){inputs[index].focus();throw new Error('Class names must be unique.')}
+  }
+  if(JSON.stringify(names)===JSON.stringify(draft.classes))return;
+  if(!editable())throw new Error('Finish editing in Fiji before changing class names.');
+  remember();draft.classes=names;classes();changed();requestDraw();
+ }
+ async function closeClasses(){
+  if(savingClasses)return;
+  $('class-error').textContent='';let controls=[];
+  try{
+   commitClassNames();savingClasses=true;controls=[...$('class-dialog').querySelectorAll('button,input,select')].map(control=>[control,control.disabled]);for(const [control]of controls)control.disabled=true;
+   $('class-progress').textContent='Saving classes…';await flush();$('class-dialog').close();
+  }catch(error){$('class-error').textContent=error.message}
+  finally{savingClasses=false;for(const [control,disabled]of controls)control.disabled=disabled;$('class-progress').textContent=''}
+ }
+ $('class-dialog').addEventListener('cancel',event=>{event.preventDefault();closeClasses()});
  function fillClassManager(){
   const body=$('class-table-body');body.replaceChildren();
   draft.classes.forEach((name,index)=>{
    const row=document.createElement('tr'),swatch=document.createElement('span'),nameCell=document.createElement('td'),countCell=document.createElement('td'),removeCell=document.createElement('td'),actions=document.createElement('td');
    swatch.className='seg-class-swatch';swatch.style.background=colors[index%colors.length];swatch.setAttribute('aria-hidden','true');
    const input=document.createElement('input');input.value=name;input.maxLength=80;input.setAttribute('aria-label','Name for '+name);
-   const rename=document.createElement('button');rename.textContent='Rename';rename.onclick=()=>classEdit(()=>{const value=className(input.value,index);if(value===draft.classes[index])return;remember();draft.classes[index]=value;classes();changed();requestDraw();fillClassManager()});
+   const rename=document.createElement('button');rename.textContent='Rename';rename.onclick=()=>classEdit(fillClassManager);
    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();rename.click()}};
    const nameControls=document.createElement('div');nameControls.className='seg-class-name';nameControls.append(swatch,input,rename);nameCell.append(nameControls);
    const count=draft.strokes.filter(stroke=>stroke.class_index===index).length;countCell.textContent=String(count);
@@ -393,7 +414,7 @@
   });
   $('add-managed-class').disabled=draft.classes.length>=16;$('class-minimum').hidden=draft.classes.length>2;
  }
- function classEdit(action){$('class-error').textContent='';try{if(editable())action()}catch(error){$('class-error').textContent=error.message}}
+ function classEdit(action){if(savingClasses)return;$('class-error').textContent='';try{if(editable()){commitClassNames();action()}}catch(error){$('class-error').textContent=error.message}}
  function className(value,except=-1){const name=value.trim();if(!name||name.length>80)throw new Error('Use a class name of 1–80 characters.');if(draft.classes.some((c,i)=>i!==except&&c===name))throw new Error('Class names must be unique.');return name}
  function openClasses(add=false){if(!editable())return;$('class-error').textContent='';$('new-class-name').value='';fillClassManager();$('class-dialog').showModal();if(add)$('new-class-name').focus()}
  $('add-class').onclick=()=>openClasses(true);$('rename-class').onclick=()=>openClasses();
@@ -450,7 +471,7 @@
  }
  $('portable').onclick=guarded(async()=>{if(!viewer)throw new Error('Load a comparison first.');const [js,css]=await Promise.all([fetch('/segmentation-viewer.js').then(r=>r.text()),fetch('/segmentation.css').then(r=>r.text())]);const data=JSON.stringify(viewer.snapshot()).replace(/</g,'\\u003c');const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Segmentation comparison</title><style>'+css+'</style></head><body><main class="seg-main"><h1>Segmentation comparison</h1><div id="comparison"></div></main><script>'+js+'</script><script type="application/json" id="data">'+data+'</script><script>SegmentationViewer.mount(document.getElementById("comparison"),JSON.parse(document.getElementById("data").textContent));</script></body></html>';SegmentationViewer.download('Segmentation-comparison.html',new Blob([html],{type:'text/html'}))});
  async function downloadUrl(url,name){const r=await fetch(url);if(!r.ok)throw new Error((await r.json()).error);SegmentationViewer.download(name,await r.blob())}
- for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();
+ for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.dataset.close==='class-dialog'?closeClasses():$(b.dataset.close).close();
  let preparedSource=null,preparationEpoch=0;
  function setDrawingFocus(value){document.body.classList.toggle('seg-focus',value);if(value){$('tab-edit').click();canvas.focus()}requestDraw()}
  $('fullscreen-draw').onclick=()=>setDrawingFocus(true);

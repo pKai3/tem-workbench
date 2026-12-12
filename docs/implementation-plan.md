@@ -36,6 +36,12 @@ Output, Compare and exports distinguish artifact references, retain the chosen m
 
 Verification: **73 focused Python checks** and **90 JavaScript suites** pass. The full Python run exercised **898 tests (17 platform/environment skips)**; its three sandbox-restricted export/process checks passed with the required access. New cases cover saved-model readiness, mixed-row Apply gating, source deletion/retraining, stale edits, failed-save rollback, invalid packages, scoped application, exact model/result provenance, duplicate prediction reuse and group rebuilding. Isolated browser checks verified project/study/condition selection, copying into a populated row, application without labels, classifier download/upload, reload persistence, mixed-row gating and a rebuild that retains the saved source/targets. No browser errors. Native Fiji produced **pixel-identical Beta and Alpha probability maps** for the original and copied models on the same synthetic target. A separate destination-only study archive imported into a workspace without its source study also produced pixel-identical native inference with zero target strokes. Research studies were not changed. Restart Workbench after Fiji jobs finish, then reload, to enable the backend additions. No version bump, release or architecture refresh.
 
+## Class-name autosave on popup exit — completed locally 12 December 2026
+
+Class-name edits now save when leaving the Training classes popup, without pressing Enter or Rename on each field. Closing with × or Escape validates all names together and waits for the existing draft save, with visible progress. Blank/duplicate names and failed saves keep the popup open with the entered values and error. Adding/removing a class or using Rename retains pending edits in the other name fields. Names can be swapped together; class order, stroke indices and saved classifier versions are preserved, and edits remain undoable. The separate duplicate-images report below remains deferred.
+
+Verification: all 91 JavaScript suites pass. Isolated browser checks passed for multiple edited names, × and Escape, persistence after reload, blank/duplicate validation, atomic name swaps, failed-save retry, retained edits during add/remove and Undo. No browser errors or research-data changes. Frontend only: reload the page; no engine restart, version bump or release required.
+
 ## Import and preparation usability — completed locally 12 December 2026
 
 Implementation: `c5439a8`.
@@ -45,6 +51,8 @@ Successful image imports now close the browser and show the study's Import galle
 Filename sample suggestions use the selected list as context: `B11-1`, `B11-2` and `B14-1` establish samples B11/B14 with numbered replicates. Distinct specimen numbers and composition labels remain intact. Metadata and manual edits take precedence; unrelated or isolated ambiguous hyphen-number names stay reviewable. **Review values… → Suggest samples** stages corrected names for already-imported filename-based labels. **Remove** is visible on Import image cards, with Undo and **Removed images…** restoration in the same stage. Original files, strokes and saved results are retained by the existing removal machinery.
 
 Verification: 74 focused segmentation Python checks and all 91 JavaScript suites pass. The combined full Python run exercised **906 tests (17 platform/environment skips)**; three sandbox-restricted export/process checks passed with the required access. Isolated browser checks verified contextual import suggestions, successful dialog dismissal to the gallery, failure retention/retry, automatic initial sets, retained pooled edits after reload, reviewed suggestions preserving custom edits, and removal/Undo/Restore. No browser errors or changes to research studies. Restart Workbench after Fiji jobs finish, then reload for backend initialization tracking. No version bump, release or architecture refresh.
+
+**Deferred issue — reported 12 December 2026:** the user reports that Removed images currently allows duplicates, making the workflow confusing. Record for later investigation of duplicate handling in removal/restoration; the exact trigger has not yet been verified. The user explicitly requested a note only, with no implementation changes now.
 
 ## Footer OCR micro-symbol and voltage errors — corrected locally 12 December 2026
 
