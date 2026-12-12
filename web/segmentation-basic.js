@@ -1,17 +1,18 @@
 /* Basic studies are planned as training-image → application-image rows. */
 (() => {
  'use strict';
- const refKey=ref=>ref?ref.image+'/'+ref.version:'';
+ const refKey=ref=>ref?.artifact?'artifact/'+ref.artifact:ref?ref.image+'/'+ref.version:'';
  const rowName=(row,index)=>row?.name_customized?row.name:'Training set '+(index+1);
  function classifierName(workflow,family,catalog=[]){
   const rows=workflow?.classifier_rows||[],index=rows.findIndex(r=>family?.id&&(r.classifier_id===family.id||r.id===family.id));
-  if(index>=0)return rowName(rows[index],index);
+  if(index>=0)return rowName(rows[index],index)+(family?.origin?' · from '+family.origin.scope[1]:'');
   if(!family)return 'Unassigned training set';
   const previous=catalog.filter(f=>JSON.stringify(f.scope)===JSON.stringify(family.scope)&&!rows.some(r=>r.classifier_id===f.id));
   const number=previous.findIndex(f=>f.id===family.id);
   return 'Training set '+(number>=0?number+1:1);
  }
  const targets=row=>[...new Set([...(row.training_images||[]),...(row.apply_images||[])])];
+ const prepareApply=rows=>rows.length>0&&rows.every(r=>r.source==='saved'&&!r.training_images.length);
  const selectTraining=(row,ids)=>({training_images:ids,apply_images:targets(row).filter(id=>!ids.includes(id))});
  function moveImage(row,id,from){
   const to=from==='training_images'?'apply_images':'training_images';
@@ -26,6 +27,11 @@
   });
  }
  function rebuiltRows(groups,rows,status={}){
+  const saved=rows.filter(r=>r.source==='saved'),reserved=new Set(saved.flatMap(r=>r.apply_images));
+  if(saved.length){
+   const localGroups=groups.map(g=>({...g,images:g.images.filter(i=>!reserved.has(i.id))})).filter(g=>g.images.length);
+   return[...saved.map(r=>({...r,label:r.name,reuse:r.classifier_id})),...rebuiltRows(localGroups,rows.filter(r=>r.source!=='saved'),status)];
+  }
   const selected=[...new Set(rows.flatMap(r=>r.training_images||[]))];
   return groups.filter(g=>!g.conflict&&g.images.length).map(g=>{
    const ids=new Set(g.images.map(i=>i.id));let training=selected.filter(id=>ids.has(id));
@@ -48,7 +54,11 @@
  }
  function rowState(row,config){
   const images=new Map(config.studies.map(i=>[i.id,i])),training=row.training_images||[],apply=targets(row);
-  const family=config.classifiers.find(f=>f.id===row.classifier_id),model=family?.versions.at(-1);
+  const family=config.classifiers.find(f=>f.id===row.classifier_id),model=row.source==='saved'?family?.versions.find(v=>refKey(v.ref)===refKey(row.model_ref)):family?.versions.at(-1);
+  if(row.source==='saved'){
+   const applied=apply.filter(id=>(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(model?.ref))).length;
+   return{family,model,ready:false,matches:Boolean(model),job:null,missing:[],applied,status:model?'Ready to apply':'Classifier unavailable',targets:apply,canApply:Boolean(model&&apply.length&&apply.every(id=>images.has(id)))};
+  }
   const stats=training.map(id=>config.image_status?.[id]?.training),classes=stats[0]?.classes||[];
   const missing=training.filter((id,i)=>!images.has(id)||!stats[i]?.strokes);
   const compatible=stats.every(s=>JSON.stringify(s?.classes)===JSON.stringify(classes));
@@ -68,7 +78,7 @@
   const reviewable=states.filter(s=>s.ready&&s.model&&s.matches&&!s.job).map(s=>({...s,reviewImages:s.row.training_images.filter(id=>!(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(s.model.ref))&&!config.jobs.some(j=>j.study===id&&refKey(j.model_ref)===refKey(s.model.ref)&&['queued','running'].includes(j.state)))})).filter(s=>s.reviewImages.length);
   return{states,reviewable,trainable:states.filter(s=>s.ready&&!s.matches&&!s.job),applicable:states.filter(s=>s.canApply),total:states.length};
  }
- if(typeof module==='object')module.exports={rowName,classifierName,rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining};
+ if(typeof module==='object')module.exports={rowName,classifierName,rowState,latestResults,imageUses,planState,suggestedRows,rebuiltRows,moveImage,selectTraining,prepareApply};
  if(typeof document==='undefined')return;
  window.SegmentationBasic={rowName,classifierName,latestResults,mount({context,api,projectApi,flush,refresh,openImage,setMode,models,requireFiji,fail}){
   const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,rebuild=null,busy=false,scope='',navigationEpoch=0;
@@ -76,9 +86,10 @@
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
   const button=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=guard(fn);return b};
   const setup=SegmentationSetup.mount({context,api,projectApi,refresh,changed:()=>{importSignature='';render(true)},inspect:async image=>{await flush();await openImage(image.id);$('field-details').click()}});
+  const classifierPicker=SegmentationClassifierPicker.mount({context,api,flush,refresh});
   const imageGroups=()=>context().workflow?.mode==='basic'?setup.groups():SegmentationImport.groupImages(context().images);
   const rows=()=>context().workflow?.classifier_rows||[];
-  function activeRow(){return rows().find(r=>r.id===focusedRow)||rows().find(r=>r.training_images.includes(context().sid))}
+  function activeRow(){return rows().find(r=>r.id===focusedRow&&r.source!=='saved')||rows().find(r=>r.source!=='saved'&&r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
   const renameDialog=node('dialog',undefined,'seg-set-rename-dialog'),renameForm=node('form'),renameTitle=node('h2','Rename training set'),renameLabel=node('label','Training-set name'),renameInput=node('input'),renameError=node('p',undefined,'seg-output-export-error'),renameActions=node('div',undefined,'seg-row');
   let renameTarget=null;renameTitle.id='seg-set-rename-title';renameDialog.setAttribute('aria-labelledby',renameTitle.id);renameInput.required=true;renameInput.maxLength=150;renameInput.id='seg-set-name';renameLabel.htmlFor=renameInput.id;
@@ -114,7 +125,7 @@
   }
   function openPicker(row,field){
    const c=context();picker={row:structuredClone(row),field,project:c.workflow.project,name:c.workflow.name,selected:new Set(row[field])};
-   $('basic-images-title').textContent=field==='training_images'?'Choose training images':'Choose additional images';$('basic-images-help').textContent=field==='training_images'?'Choose one or more images. Mark examples on each, using the same classes; training uses the first image’s settings. Training images always receive their own classifier.':'Training images are included automatically. Choose additional images to receive this classifier. Existing matching results are reused.';
+   $('basic-images-title').textContent=field==='training_images'?'Choose training images':row.source==='saved'?'Choose application images':'Choose additional images';$('basic-images-help').textContent=field==='training_images'?'Choose one or more images. Mark examples on each, using the same classes; training uses the first image’s settings. Training images always receive their own classifier.':row.source==='saved'?'Choose images to receive the saved classifier. Their annotations do not change.':'Training images are included automatically. Choose additional images to receive this classifier. Existing matching results are reused.';
    $('basic-images-error').textContent='';const list=$('basic-images-list');list.replaceChildren();
    for(const group of imageGroups()){
     const section=node('section',undefined,'seg-picker-group'),heading=node('h3',group.label||group.sample+' · '+(group.condition||'Unspecified condition'));section.append(heading);list.append(section);
@@ -133,7 +144,7 @@
   $('basic-images-none').onclick=()=>{picker.selected.clear();for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=input.disabled};
   $('basic-images-other').onclick=()=>{picker.selected=new Set(context().images.filter(i=>!picker.row.training_images.includes(i.id)).map(i=>i.id));for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=input.disabled||picker.selected.has(input.value)};
   $('basic-images-save').onclick=async()=>{if(!picker)return;const p=picker;$('basic-images-save').disabled=true;try{if(p.project!==context().workflow?.project||p.name!==context().workflow?.name)throw new Error('Study selection changed. Reopen the image chooser.');const selection=p.field==='training_images'?selectTraining(p.row,[...p.selected]):{[p.field]:[...p.selected]};await update({row:p.row.id,revision:p.row.revision,...selection});$('basic-images-dialog').close();picker=null;await refresh();render(true)}catch(e){$('basic-images-error').textContent=e.message}finally{$('basic-images-save').disabled=false}};
-  $('basic-row-add').onclick=guard(async()=>{const row=await update({});await refresh();render(true);openPicker(row,'training_images')});
+   $('basic-row-add').onclick=guard(async()=>{await update({});await refresh();render(true)});
   $('basic-build-sets').onclick=guard(async()=>{
    if(busy)return;busy=true;const key=scope;render(true);
    try{
@@ -141,16 +152,17 @@
     const c=context(),suggestions=rebuiltRows(imageGroups(),rows(),c.config.image_status);
     rebuild={scope:key,project:c.workflow.project,name:c.workflow.name,expected_rows:structuredClone(rows()),grouping_revision:c.workflow.grouping_revision||0,rows:suggestions};
     $('basic-rebuild-summary').textContent=rows().length+' current set'+(rows().length===1?'':'s')+' → '+suggestions.length+' grouped set'+(suggestions.length===1?'':'s')+'. Review the training choices below; you can edit them afterwards.';
+    $('basic-rebuild-membership').textContent=suggestions.some(r=>r.source==='saved')?'Saved-classifier rows keep their models and targets. Remaining images are grouped into local training sets.':'Each image belongs to one new set. Manual overlaps and target selections are replaced by these groups.';
     $('basic-rebuild-error').textContent='';const body=$('basic-rebuild-rows');body.replaceChildren();
     const names=ids=>ids.map(id=>c.images.find(i=>i.id===id)?.name||id).join(', ');
-    for(const s of suggestions){const tr=node('tr'),training=node('td',names(s.training_images));training.append(node('small',s.reuse?'Keep classifier':'Needs training','hint'));tr.append(node('td',s.label),training,node('td',names(s.apply_images)||'Self only'));body.append(tr)}
+    for(const s of suggestions){const tr=node('tr'),training=node('td',s.source==='saved'?'Use saved classifier':names(s.training_images));training.append(node('small',s.source==='saved'?'Keep classifier and targets':s.reuse?'Keep classifier':'Needs training','hint'));tr.append(node('td',s.label),training,node('td',names(s.apply_images)||'Self only'));body.append(tr)}
     $('basic-rebuild-confirm').textContent=rows().length?'Rebuild sets':'Create sets';$('basic-rebuild-dialog').showModal();
    }finally{busy=false;render(true)}
   });
   $('basic-rebuild-confirm').onclick=async()=>{
    if(busy||!rebuild)return;busy=true;$('basic-rebuild-confirm').disabled=true;
    try{if(rebuild.scope!==scope)throw new Error('Study changed. Reopen the rebuild preview.');if(!context().config.rebuild_training_sets)throw new Error('Restart Workbench after Fiji jobs finish to enable rebuilding training sets.');
-    await api('rebuild-training-sets',rebuild);$('basic-rebuild-dialog').close();focusedRow='';guideSignature='';$('basic-plan-notice').textContent=rebuild.rows.length+' training sets rebuilt from groups. Review the training selections, then continue to Train.';rebuild=null;await refresh();
+    await api('rebuild-training-sets',rebuild);$('basic-rebuild-dialog').close();focusedRow='';guideSignature='';$('basic-plan-notice').textContent=rebuild.rows.length+' set'+(rebuild.rows.length===1?'':'s')+' prepared.'+(rebuild.rows.every(r=>r.source==='saved')?' Saved classifiers and targets retained.':' Review the training selections, then continue to Train.');rebuild=null;await refresh();
    }catch(e){$('basic-rebuild-error').textContent=e.message}finally{busy=false;$('basic-rebuild-confirm').disabled=false;render(true)}
   };
   function renderImported(){
@@ -169,14 +181,14 @@
    }
   }
   function renderGuide(){
-   const c=context(),row=activeRow(),host=$('basic-training-guide');host.hidden=c.workflow?.mode!=='basic'||c.mode!=='train';if(host.hidden)return;
-   const plan=planState(rows(),c.config),index=rows().findIndex(r=>r.id===row?.id),ids=row?.training_images||[];
+   const c=context(),row=activeRow(),host=$('basic-training-guide');host.hidden=c.workflow?.mode!=='basic'||c.mode!=='train'||!rows().some(r=>r.source!=='saved');if(host.hidden)return;
+   const trainingRows=rows().filter(r=>r.source!=='saved'),plan=planState(rows(),c.config),index=trainingRows.findIndex(r=>r.id===row?.id),ids=row?.training_images||[];
    const guideKey=JSON.stringify([c.sid,row?.id,rows().map((r,i)=>rowName(r,i)),plan.states.map(s=>[s.row.id,s.row.training_images,s.status])]);if(guideKey!==guideSignature){guideSignature=guideKey;
-   const label='Training set '+(index+1)+' of '+rows().length+' · Image '+(ids.indexOf(c.sid)+1)+' of '+ids.length;
+   const label='Training set '+(index+1)+' of '+trainingRows.length+' · Image '+(ids.indexOf(c.sid)+1)+' of '+ids.length;
    host.replaceChildren(node('strong',label));
    const sets=node('select');sets.setAttribute('aria-label','Training set');
-   rows().forEach((r,i)=>{const o=node('option',rowName(r,i)+' · '+rowState(r,c.config).status);o.value=r.id;o.disabled=!r.training_images.length;sets.append(o)});sets.value=row?.id||'';sets.onchange=guard(()=>labelImage(rows().find(r=>r.id===sets.value)));host.append(sets);
-   const next=rows().slice(index+1).find(r=>r.training_images.length);if(next)host.append(button('Next training set →',()=>labelImage(next)));
+   trainingRows.forEach(r=>{const o=node('option',rowName(r,rows().indexOf(r))+' · '+rowState(r,c.config).status);o.value=r.id;o.disabled=!r.training_images.length;sets.append(o)});sets.value=row?.id||'';sets.onchange=guard(()=>labelImage(rows().find(r=>r.id===sets.value)));host.append(sets);
+   const next=trainingRows.slice(index+1).find(r=>r.training_images.length);if(next)host.append(button('Next training set →',()=>labelImage(next)));
    host.append(node('span','Training images only · these overlays help refinement, not independent validation.','hint'));
    }
    $('train').textContent='Train classifiers';$('train').title=plan.trainable.length+' sets need training; unchanged classifiers are reused';$('train').disabled=busy||(!plan.trainable.length&&!plan.reviewable.length);if(plan.reviewable.length&&!plan.trainable.length){$('train').textContent='Generate training previews';$('train').title='Reuse trained classifiers to restore missing review overlays.'}
@@ -193,13 +205,23 @@
    renderGuide();if(!basic)return;
    const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
    const groups=imageGroups();
-   $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!groups.length;$('basic-build-sets').textContent=rows().length?'Rebuild from groups…':'Create sets from groups…';$('basic-build-sets').title='Preview '+groups.length+' grouped sets, then replace the preparation rows. Saved classifiers and outputs are kept.';
+   const borrowed=rows().some(r=>r.source==='saved');$('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!groups.length;$('basic-build-sets').textContent=rows().length?'Rebuild from groups…':'Create sets from groups…';$('basic-build-sets').title=borrowed?'Keep saved-classifier rows and their targets; rebuild local training sets for remaining images.':'Preview '+groups.length+' grouped sets, then replace the preparation rows. Saved classifiers and outputs are kept.';
    $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next-top').disabled=$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
    const shared=imageUses(rows());
+   const direct=prepareApply(rows()),plan=planState(rows(),c.config);for(const id of ['basic-prepare-next-top','basic-prepare-next'])$(id).hidden=direct;
+   for(const b of prepareButtons){b.hidden=!direct;b.disabled=busy||!plan.applicable.length;b.textContent=plan.applicable.length===plan.total?'Apply classifiers →':'Apply '+plan.applicable.length+' of '+plan.total+' classifiers →'}
    for(const [index,row]of rows().entries()){
     const s=rowState(row,c.config),tr=node('tr'),left=node('td'),right=node('td');
     const heading=node('div',undefined,'seg-basic-set-heading'),rename=button('Rename',()=>renameSet(row,index));rename.disabled=busy||Boolean(s.job);rename.setAttribute('aria-label','Rename '+rowName(row,index));heading.append(node('strong',rowName(row,index)),rename);left.append(heading);
+    const sourceActions=node('div',undefined,'seg-row'),reuse=button(row.source==='saved'?'Change classifier…':'Use existing classifier…',()=>classifierPicker.open(row));reuse.disabled=busy||Boolean(s.job);sourceActions.append(reuse);
+    if(s.model){const download=button('Export classifier…',async()=>{const exportScope=scope;busy=true;$('basic-plan-notice').textContent='Exporting classifier…';render(true);try{const record=await classifierPicker.export(s.model.ref),link=node('a','Download classifier');link.href=record.download;link.download=record.filename;if(scope===exportScope)$('basic-plan-notice').replaceChildren(link)}catch(e){if(scope===exportScope)$('basic-plan-notice').textContent='';throw e}finally{busy=false;render(true)}});download.disabled=busy;sourceActions.append(download)}
+    left.append(sourceActions);
+    if(row.source==='saved'){
+     const origin=s.model?.origin;left.append(node('p',origin?'From '+origin.scope[1]+' · '+origin.name:'Saved classifier'),node('small',s.status,'seg-basic-row-status'));
+     const local=button('Train here instead…',async()=>{const changed=await update({row:row.id,revision:row.revision,source:'training'});await refresh();openPicker(changed,'training_images')});local.disabled=busy;left.append(local);
+    }
     for(const [cell,field]of [[left,'training_images'],[right,'apply_images']]){
+     if(row.source==='saved'&&field==='training_images')continue;
      const chips=node('div',undefined,'seg-basic-chips'),ids=field==='apply_images'?row[field].filter(id=>!row.training_images.includes(id)):row[field];for(const id of ids){
       const image=c.config.studies.find(i=>i.id===id),chip=button(image?.name||'Removed image',()=>field==='training_images'?label(row,id):openImage(id).then(()=>setMode('output')));chip.disabled=!image;if(image)SegmentationImagePreview.attach(chip,image);
       const uses=shared.get(id)||[],self=row.training_images.includes(id);
@@ -209,7 +231,7 @@
        badge.type='button';badge.setAttribute('aria-label',description);popup.setAttribute('role','tooltip');
        if(uses.length>1)help.append(badge,popup);const badges=node('span',undefined,'seg-card-badges');wrapper.append(chip,badges);badges.append(help);if(self)badges.append(SegmentationImagePreview.badge('S','Self-applied automatically: this image trains and receives the same classifier. These results help refine training; they are not independent validation. Exclude them using Include self-applied results in Output before exporting.'))
        const move=button(field==='training_images'?'→':'←',async()=>{if(busy)return;busy=true;render(true);try{await update({row:row.id,revision:row.revision,...moveImage(row,id,field)});await refresh()}finally{busy=false;render(true)}});
-       move.className='seg-card-move';move.title='Move '+(image?.name||'image')+(field==='training_images'?' to Apply to':' to Train on')+(s.model?' · retraining will be needed':'');move.setAttribute('aria-label',move.title);move.disabled=busy||Boolean(s.job);wrapper.append(move);chips.append(wrapper);
+       move.className='seg-card-move';move.title='Move '+(image?.name||'image')+(field==='training_images'?' to Apply to':' to Train on')+(s.model?' · retraining will be needed':'');move.setAttribute('aria-label',move.title);move.disabled=busy||Boolean(s.job);if(row.source!=='saved')wrapper.append(move);chips.append(wrapper);
      }
      if(!ids.length)chips.append(node('span',field==='training_images'?'Choose images to label':'No additional images','hint'));cell.append(chips);
      const actions=node('div',undefined,'seg-row');const choose=button('Choose images…',()=>openPicker(row,field));choose.disabled=busy||Boolean(s.job);actions.append(choose);
@@ -225,6 +247,7 @@
    $('basic-plan-empty').hidden=Boolean(rows().length);
   }
   function navigationImages(){const c=context();return c.mode==='train'?(activeRow()?.training_images||[]):c.images.map(i=>i.id)}
+  const prepareButtons=['basic-prepare-next-top','basic-prepare-next'].map(id=>{const b=button('Apply classifiers →',applyAll);b.hidden=true;b.className='seg-train-button';$(id).after(b);return b});
   for(const[id,step]of [['basic-image-prev',-1],['basic-image-next',1]])$(id).onclick=guard(async()=>{const ids=navigationImages(),i=ids.indexOf(context().sid),id=ids[i+step];if(id)await openImage(id)});
   $('basic-prepare-next-top').onclick=$('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
   $('basic-image-details').onclick=()=>$('field-details').click();$('basic-back-prepare').onclick=() =>setMode('prepare');$('basic-import-next').onclick=()=>setMode('prepare');

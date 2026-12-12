@@ -28,6 +28,7 @@ class Workflows:
         if record.get('classifier_rows_explicit'): return self.named_rows(rows)
         known = {r.get('classifier_id') for r in rows}
         for family in Classifiers(self.store).catalog() if catalog is None else catalog:
+            if family.get('artifact'): continue
             if family['scope'] != [record['project'], record['name']] or family['id'] in known: continue
             latest = family['versions'][-1]
             training = [i['image_id'] for i in latest['training_images']]
@@ -68,6 +69,17 @@ class Workflows:
                     raise ValueError('Keep trained rows; their classifiers and results are still in use.')
                 rows.remove(row)
             else:
+                if 'source' in body:
+                    if body['source'] not in ('training', 'saved'): raise ValueError('Choose a row source.')
+                    if body['source'] == 'saved':
+                        ref = body.get('model_ref')
+                        if not isinstance(ref, dict) or not ref.get('artifact') or Classifiers(self.store).scope(ref) != [project, name]:
+                            raise ValueError('Choose a saved classifier in this study.')
+                        row.update(source='saved', model_ref=copy.deepcopy(ref), classifier_id='artifact-' + ref['artifact'],
+                            apply_images=list(dict.fromkeys(row['training_images'] + row['apply_images'])), training_images=[])
+                    else:
+                        row['source'] = 'training'
+                        row.pop('model_ref', None); row.pop('classifier_id', None)
                 if 'row_name' in body:
                     value = body['row_name']
                     if not isinstance(value, str) or not 1 <= len(value.strip()) <= 150:
@@ -78,6 +90,8 @@ class Workflows:
                 for field in ('training_images', 'apply_images'):
                     if field not in body: continue
                     ids = body[field]
+                    if row.get('source') == 'saved' and field == 'training_images' and ids:
+                        raise ValueError('Switch to local training before selecting training images.')
                     if not isinstance(ids, list) or len(ids) > 250 or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)) or not set(ids) <= eligible:
                         raise ValueError('Choose distinct active images from this study.')
                     if field == 'training_images' and len(ids) > 100: raise ValueError('Choose at most 100 training images.')
@@ -85,7 +99,9 @@ class Workflows:
                 row['revision'] = row.get('revision', 0) + 1
             previous = copy.deepcopy(record)
             try:
-                record['classifier_rows'] = rows; self.store.save_index()
+                record['classifier_rows'] = rows
+                if 'source' in body: record['classifier_rows_explicit'] = True
+                self.store.save_index()
             except Exception:
                 record.clear(); record.update(previous); raise
             return copy.deepcopy(row)
@@ -101,17 +117,29 @@ class Workflows:
                 raise ValueError('The preparation changed. Reopen the rebuild preview.')
             eligible = {i['id'] for i in self.store.list() if group_path(i)[:2] == [project, name] and not i.get('removed_from_study_at')}
             proposed = body.get('rows')
-            if not isinstance(proposed, list) or not proposed or len(proposed) > len(eligible):
+            saved_rows = [r for r in previous_rows if r.get('source') == 'saved']
+            reserved = {sid for row in saved_rows for sid in row['apply_images']}
+            if not isinstance(proposed, list) or not proposed or len(proposed) > len(eligible) + len(saved_rows):
                 raise ValueError('Choose at least one group of active images.')
             rebuilt, included = [], set()
+            preserved = set()
             for index, proposal in enumerate(proposed):
                 if not isinstance(proposal, dict): raise ValueError('Choose valid training sets.')
                 training, targets = proposal.get('training_images'), proposal.get('apply_images')
+                if proposal.get('source') == 'saved':
+                    original = next((r for r in saved_rows if r['id'] == proposal.get('id')), None)
+                    if (not original or original['id'] in preserved or training != []
+                            or proposal.get('model_ref') != original['model_ref'] or targets != original['apply_images']
+                            or not set(targets) <= eligible):
+                        raise ValueError('Keep saved-classifier rows and their targets unchanged in the rebuild preview.')
+                    row = copy.deepcopy(original); row['revision'] = row.get('revision', 0) + 1
+                    rebuilt.append(row); included.update(targets); preserved.add(original['id'])
+                    continue
                 for ids, limit in ((training, 100), (targets, 250)):
                     if not isinstance(ids, list) or len(ids) > limit or any(not isinstance(i, str) for i in ids) or len(ids) != len(set(ids)):
                         raise ValueError('Choose distinct images: at most 100 training and 250 additional images per set.')
                 members = training + targets
-                if not training or len(members) != len(set(members)) or not set(members) <= eligible or included.intersection(members):
+                if not training or len(members) != len(set(members)) or not set(members) <= eligible or included.intersection(members) or reserved.intersection(members):
                     raise ValueError('Each active image must appear in exactly one group with at least one training image.')
                 included.update(members)
                 # Unchanged ordered inputs keep the model family and its settings.
@@ -120,6 +148,8 @@ class Workflows:
                     row = dict(id=uuid.uuid4().hex, name='Training set ' + str(index + 1), revision=0)
                 row.update(training_images=list(training), apply_images=list(targets), revision=row.get('revision', 0) + 1)
                 rebuilt.append(row)
+            if preserved != {r['id'] for r in saved_rows}:
+                raise ValueError('The rebuild must preserve every saved-classifier row.')
             if included != eligible:
                 raise ValueError('The image list changed or some images are missing. Reopen the rebuild preview.')
             previous = copy.deepcopy(record)

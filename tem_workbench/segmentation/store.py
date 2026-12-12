@@ -405,6 +405,22 @@ class Store:
         if state is None: _, state = self.version(sid, vid)
         ref = state.get('model_ref') or {'image': sid, 'version': vid}
         model = state
+        if ref.get('artifact'):
+            from .artifacts import Artifacts, pixel_digest
+            _, model = Artifacts(self).metadata(ref)
+            records = model.get('external_training', [])
+            path = self.folder(sid) / 'source.tif'
+            stat = path.stat(); cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+            if not hasattr(self, '_provenance_pixels'): self._provenance_pixels = {}
+            if cache_key not in self._provenance_pixels: self._provenance_pixels[cache_key] = pixel_digest(path)
+            pixels = self._provenance_pixels[cache_key]
+            known = bool(records)
+            matched = any(r.get('image_id') == sid or r.get('pixel_sha256') == pixels for r in records)
+            complete = known and all(r.get('pixel_sha256') for r in records)
+            return dict(model_ref=ref, model_origin=model['origin'], model_sha256=model['file_sha256']['classifier.model'],
+                        training_image_ids=[r['image_id'] for r in records],
+                        external_training=records, self_applied=True if matched else False if complete else None,
+                        training_membership_known=known)
         if state.get('model_ref'): _, model = self.version(ref['image'], ref['version'])
         inputs = [i['image_id'] for i in model.get('training_images', [])]
         known = bool(inputs)

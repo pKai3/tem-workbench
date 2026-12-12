@@ -474,8 +474,8 @@
  $('preparation-units').onchange=()=>{$('preparation-scale-label').hidden=$('preparation-units').value==='pixel'};
  function classifierDisplayName(ref){
   const workflow=currentWorkflow();if(workflow?.mode!=='basic')return modelUI.name(ref);
-  const family=config.classifiers.find(f=>f.versions.some(v=>v.ref.image===ref?.image&&v.ref.version===ref?.version));
-  const latest=family?.versions.at(-1)?.ref,older=latest&&(latest.image!==ref.image||latest.version!==ref.version);
+  const family=config.classifiers.find(f=>f.versions.some(v=>JSON.stringify(v.ref)===JSON.stringify(ref)));
+  const latest=family?.versions.at(-1)?.ref,older=latest&&JSON.stringify(latest)!==JSON.stringify(ref);
   return SegmentationBasic.classifierName(workflow,family,config.classifiers)+(older?' · Needs updating':'');
  }
  function currentWorkflow(){const selected=selectedStudy();return(config?.study_workflows||[]).find(w=>w.project===selected?.project&&w.name===selected?.name)}

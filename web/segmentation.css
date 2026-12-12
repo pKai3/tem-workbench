@@ -202,3 +202,7 @@ body[data-seg-thumbnails=off] .seg-basic-image-use{padding-right:30px}body[data-
 .seg-set-rename-dialog{width:min(400px,90vw)}.seg-set-rename-dialog input{width:100%;box-sizing:border-box}.seg-set-rename-dialog .seg-row{justify-content:flex-end;margin-top:12px}
 
 .seg-output-toolbar .seg-output-size{display:flex;flex-direction:row;align-items:center;gap:6px;white-space:nowrap}.seg-output-size input[type=range]{width:120px;min-width:80px}.seg-output-size output{width:4ch;font-variant-numeric:tabular-nums;text-align:right}
+
+.seg-classifier-picker{width:min(760px,90vw)}.seg-classifier-picker .seg-row label{min-width:140px;flex:1}.seg-classifier-choices{max-height:40vh;overflow:auto;margin:12px 0}.seg-classifier-choices h3{font-size:13px;margin:12px 0 6px}.seg-classifier-choices label{display:flex;flex-direction:row;align-items:center;gap:8px;padding:8px;border:1px solid var(--seg-muted);border-radius:5px;margin:4px 0}.seg-classifier-choices input{width:auto;flex:none}.seg-classifier-picker details p{white-space:pre-line;font-size:12px}.seg-classifier-picker [role=alert]{color:#ffd08c}.seg-classifier-picker [role=status]:empty{display:none}
+
+.seg-classifier-picker .seg-popup-heading .settings-help{margin-left:8px;font-size:12px;font-weight:normal}

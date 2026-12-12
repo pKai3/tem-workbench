@@ -17,6 +17,7 @@ import zipfile
 from .classifiers import group_path
 from .store import atomic_json, read_json, digest, annotations, settings, validate_calibration, safe_file
 from .workflows import Workflows
+from .artifacts import Artifacts, validate_model, model_identity
 
 SCHEMA = 'tem-workbench-study-v1'
 MAX_BYTES = 32 * 1024**3
@@ -82,6 +83,9 @@ class Archives:
                             workflow=copy.deepcopy(workflow or dict(project=project, name=name, mode='advanced')),
                             images=[], files={}, warnings=[], review=review or {})
             ids = {s['id'] for s in images}
+            models = {ident: entry for ident, entry in self.store.index.get('classifier_artifacts', {}).items()
+                      if entry['scope'] == [project, name]}
+            manifest['models'] = list(models)
             for field in ASSIGNMENTS:
                 manifest[field] = {k: copy.deepcopy(v) for k, v in self.store.index.get(field, {}).items()
                                    if json.loads(k)[:2] == [project, name]}
@@ -94,13 +98,19 @@ class Archives:
                     with path.open('rb') as source, out.open(arc, 'w', force_zip64=True) as target:
                         for chunk in iter(lambda: source.read(1024 * 1024), b''): target.write(chunk); h.update(chunk)
                     manifest['files'][arc] = h.hexdigest()
+                for ident in models:
+                    folder, state = Artifacts(self.store).resolve({'artifact': ident})
+                    for filename in ('session.json', 'classifier.model'): add(folder / filename, f'models/{ident}/{filename}')
                 for image in images:
                     sid = component(image['id']); folder = self.store.folder(sid)
                     for filename in ('study.json', 'draft.json', 'source.tif', 'source.png'):
                         add(folder / filename, f'images/{sid}/{filename}')
                     for vid in [*image['versions'], *image.get('deleted_versions', {})]:
                         component(vid); version, state = self.store.version(sid, vid)
-                        if state.get('model_ref', {}).get('image', sid) not in ids:
+                        ref = state.get('model_ref', {})
+                        if ref.get('artifact') and ref['artifact'] not in models:
+                            raise ValueError('This study is missing a saved classifier dependency.')
+                        if ref.get('image', sid) not in ids:
                             raise ValueError('This study depends on a classifier in another study; include that image first.')
                         for path in sorted(version.rglob('*')):
                             if path.is_file(): add(path, f'images/{sid}/versions/{vid}/{path.relative_to(version).as_posix()}')
@@ -140,7 +150,7 @@ class Archives:
             if not isinstance(files, dict) or set(files) != names - {'manifest.json'}:
                 raise ValueError('Study archive does not match its manifest.')
             for name, expected in files.items():
-                if not name.startswith(('images/', 'originals/')): raise ValueError('Unexpected study archive file.')
+                if not name.startswith(('images/', 'originals/', 'models/')): raise ValueError('Unexpected study archive file.')
                 path = target / name; path.parent.mkdir(parents=True, exist_ok=True); h = hashlib.sha256()
                 with archive.open(name) as src, path.open('xb') as dst:
                     for chunk in iter(lambda: src.read(1024 * 1024), b''): h.update(chunk); dst.write(chunk)
@@ -159,6 +169,11 @@ class Archives:
             entries = manifest['images']; ids = {component(e['id']): uuid.uuid4().hex for e in entries}
             if len(ids) != len(entries): raise ValueError('Duplicate image IDs in study archive.')
             families = {}; images = {}; states = []
+            model_ids = {component(ident): uuid.uuid4().hex for ident in manifest.get('models', [])}
+            if len(model_ids) != len(manifest.get('models', [])): raise ValueError('Duplicate classifier artifacts.')
+            for ident in model_ids:
+                folder = target / 'models' / ident
+                validate_model(folder, read_json(folder / 'session.json'))
             for entry in entries:
                 sid = entry['id']; folder = target / 'images' / sid; image = read_json(folder / 'study.json')
                 if image['id'] != sid: raise ValueError('Study image ID mismatch.')
@@ -181,9 +196,13 @@ class Archives:
             def remap(value):
                 if not isinstance(value, dict): return copy.deepcopy(value)
                 out = copy.deepcopy(value)
-                if out.get('follow_latest'):
+                if out.get('artifact'):
+                    if out['artifact'] not in model_ids: raise ValueError('Missing classifier artifact dependency in archive.')
+                    out['artifact'] = model_ids[out['artifact']]
+                elif out.get('follow_latest'):
                     f = out['family']
                     if f in families: out['family'] = families[f]
+                    elif f.startswith('artifact-') and f[9:] in model_ids: out['family'] = 'artifact-' + model_ids[f[9:]]
                     elif f.startswith('legacy-') and f[7:] in ids: out['family'] = 'legacy-' + ids[f[7:]]
                     else: raise ValueError('Missing classifier family dependency in archive.')
                 elif 'image' in out and 'version' in out:
@@ -247,7 +266,12 @@ class Archives:
                         row[field] = [ids[i] for i in row.get(field, [])]
                     if row.get('classifier_id'):
                         family = row['classifier_id']
-                        row['classifier_id'] = families.get(family) or ('legacy-' + ids[family[7:]] if family.startswith('legacy-') and family[7:] in ids else uuid.uuid4().hex)
+                        if row.get('source') == 'saved':
+                            row['model_ref'] = remap(row['model_ref'])
+                            row['classifier_id'] = 'artifact-' + row['model_ref']['artifact']
+                            if row['training_images']: raise ValueError('A saved classifier row cannot train local images.')
+                        else:
+                            row['classifier_id'] = families.get(family) or ('legacy-' + ids[family[7:]] if family.startswith('legacy-') and family[7:] in ids else uuid.uuid4().hex)
                 assignments = {}
                 for field in ASSIGNMENTS:
                     assignments[field] = {}
@@ -266,6 +290,10 @@ class Archives:
                 workflow['review_cutoffs'] = review
                 atomic_json(target / 'import-manifest.json', {**manifest, 'imported_as': workflow, 'image_ids': ids})
                 try:
+                    for old, ident in model_ids.items():
+                        folder = target / 'models' / old
+                        state = read_json(folder / 'session.json'); state['id'] = ident; atomic_json(folder / 'session.json', state)
+                        self.store.index.setdefault('classifier_artifacts', {})[ident] = dict(scope=[project, chosen], folder=str(folder), identity=model_identity(state))
                     for sid, image in images.items(): self.store.index['studies'][ids[sid]] = str(target / 'images' / sid)
                     for field, values in assignments.items(): self.store.index.setdefault(field, {}).update(values)
                     self.store.index.setdefault('study_workflows', {})[Workflows.key(project, chosen)] = workflow

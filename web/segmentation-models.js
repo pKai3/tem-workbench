@@ -3,7 +3,7 @@
  'use strict';
  const pathOf=image=>[image.source?.project_id||image.source?.source_id||'',image.study_group||'Ungrouped',image.sample||'Unassigned',image.condition??image.field_label??''].map((v,i)=>i===3&&!v?'Unspecified':v);
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
- const key=ref=>ref?ref.image+'/'+ref.version:'';
+ const key=ref=>ref?.artifact?'artifact/'+ref.artifact:ref?ref.image+'/'+ref.version:'';
  const selectionKey=ref=>ref?.follow_latest?'latest:'+ref.family:key(ref);
  function resolveSelection(selection,catalog=[]){return selection?.follow_latest?catalog.find(f=>f.id===selection.family)?.versions.at(-1)?.ref:selection}
  function trainingBadge(status={}){

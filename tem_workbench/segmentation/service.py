@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -24,6 +25,7 @@ from .classifiers import Classifiers, group_path
 from .workflows import Workflows
 from .archives import Archives, MAX_BYTES
 from .output_exports import export_outputs
+from .artifacts import Artifacts, MAX_CLASSIFIER_BYTES, ref_key
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -35,6 +37,7 @@ class Segmentation:
         self.workflows = Workflows(self.store)
         self.classifiers = Classifiers(self.store)
         self.archives = Archives(self.store)
+        self.artifacts = Artifacts(self.store)
         self.archive_exports = {}
         self.root = Path(app.config_path).with_name('.tem-segmentation-runtime')
         self.lock = threading.RLock()
@@ -118,7 +121,7 @@ class Segmentation:
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
                     'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
-                    'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
+                    'classifier_reuse': True, 'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
                         {**copy.deepcopy(value), 'mode': self.store.index.get('study_workflows', {}).get(key, {}).get('mode', 'advanced')}
                         for key, value in deleted.items()],
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
@@ -165,7 +168,7 @@ class Segmentation:
         with self.lock, self.store.lock:
             _, state = self.store.version(sid, vid)
             ref = state.get('model_ref')
-            if ref and ref['version'] not in self.store.study(ref['image'])['versions']:
+            if ref and not ref.get('artifact') and ref['version'] not in self.store.study(ref['image'])['versions']:
                 raise ValueError('Restore this result’s source classifier version first: ' +
                                  self.store.version(ref['image'], ref['version'])[1]['label'])
             return self.store.set_version_deleted(sid, vid, False)
@@ -452,6 +455,23 @@ class Segmentation:
             if saved_identity == identity: return vid
         return None
 
+    def _alias_prediction(self, sid, vid, ref, label):
+        """Reuse probability bytes while retaining the explicitly selected model provenance."""
+        folder, saved = self.store.version(sid, vid)
+        if (saved.get('model_ref') or {'image': sid, 'version': vid}) == ref: return vid
+        version, stage = self.store.stage(sid)
+        try:
+            for filename in saved.get('file_sha256', {}):
+                shutil.copy2(safe_file(folder, filename), stage / filename)
+            state = copy.deepcopy(saved)
+            for key in ('classifier_family', 'training_images', 'model_selection'): state.pop(key, None)
+            state.update(model_ref=copy.deepcopy(ref), reused_result=vid, action='predict')
+            self.store.publish(sid, version, stage, state, label or 'Reused classifier result')
+            return version
+        except Exception:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+
     def submit(self, sid, action, body):
         if action not in ('decode', 'checkpoint', 'train', 'predict', 'gui'): raise ValueError('Unknown segmentation action.')
         runtime = self.configuration()
@@ -462,6 +482,8 @@ class Segmentation:
                 raise ValueError('Only one managed Fiji editor can be open at a time.')
             study = self.store.active_study(sid)
             basic_row = self.workflows.row(study, body['basic_row']) if action == 'train' and body.get('basic_row') else None
+            if basic_row and basic_row.get('source') == 'saved':
+                raise ValueError('This row uses a saved classifier. Apply it without training.')
             if basic_row and sid != next(iter(basic_row['training_images']), None):
                 raise ValueError('Open the first training image for this row before training.')
             draft = self.store.draft(sid)
@@ -483,7 +505,7 @@ class Segmentation:
             if model_ref:
                 model_ref = self.classifiers.assignment_ref(model_ref)
                 model_session, model_state = self.classifiers.resolve(model_ref)
-                if group_path(self.store.study(model_ref['image']))[:2] != group_path(study)[:2]:
+                if self.classifiers.scope(model_ref) != group_path(study)[:2]:
                     raise ValueError('Choose a classifier in this study.')
             seen = set()
             while not saved_gui and model_state and not model_state.get('classifier') and model_state.get('parent') not in seen:
@@ -523,6 +545,7 @@ class Segmentation:
                         return {**copy.deepcopy(existing), 'reused': True, 'reuse_reason': 'active'}
                 if body.get('force_retrain') is not True:
                     for family in self.classifiers.catalog():
+                        if family.get('artifact'): continue
                         if family['scope'] != group_path(study)[:2]: continue
                         for version in reversed(family['versions']):
                             folder, trained = self.store.version(version['ref']['image'], version['ref']['version'])
@@ -542,9 +565,13 @@ class Segmentation:
                     if existing['study'] == sid and existing['state'] in ('queued', 'running') and (
                             existing.get('prediction_identity') == identity or
                             existing.get('action') == 'predict' and existing.get('model_ref') == model_ref and not existing.get('prediction_identity')):
+                        if model_ref != existing.get('model_ref'):
+                            aliases = existing.setdefault('model_aliases', [])
+                            if model_ref not in aliases: aliases.append(copy.deepcopy(model_ref)); self._write(existing)
                         return {**copy.deepcopy(existing), 'reused': True, 'reuse_reason': 'active'}
                 existing_version = self._existing_prediction(sid, identity)
                 if existing_version and body.get('force_rerun') is not True:
+                    existing_version = self._alias_prediction(sid, existing_version, model_ref, body.get('label'))
                     return dict(study=sid, action='predict', state='complete', version=existing_version,
                                 model_ref=model_ref, reused=True, reuse_reason='saved')
             job_id = uuid.uuid4().hex
@@ -696,6 +723,8 @@ class Segmentation:
                 for key in ('image', 'rois', 'annotations', 'classifier', 'training_data', 'probabilities', 'training_inputs'):
                     if state.get(key): shutil.copy2(safe_file(output, state[key]), stage / state[key])
                 self.store.publish(job['study'], vid, stage, state, job['label']); job['version'] = vid
+                for ref in job.get('model_aliases', []):
+                    self._alias_prediction(job['study'], vid, ref, job['label'])
                 if job['action'] == 'train': self.workflows.trained(study, {'image': job['study'], 'version': vid})
                 draft = self.store.draft(job['study'])
                 if job['action'] == 'gui' or draft['revision'] == job['draft_revision']:
@@ -765,7 +794,7 @@ class Segmentation:
             if item['version'] not in image['versions']: raise ValueError('This result has been deleted.')
             _, saved = self.store.version(item['image'], item['version'])
             ref = saved.get('model_ref') or item
-            model_key = saved.get('file_sha256', {}).get(saved.get('classifier')) or (ref['image'], ref['version'])
+            model_key = saved.get('file_sha256', {}).get(saved.get('classifier')) or ref_key(ref)
             if mode == 'same' and model_key in compared_models:
                 raise ValueError('These results use the same classifier on the same image. Choose a different classifier version.')
             compared_models.add(model_key)
@@ -793,6 +822,64 @@ class Segmentation:
         if self.thread: self.thread.join(timeout=8)
         if self.process and self.process.poll() is None: self._terminate(self.process)
         for record in self.archive_exports.values(): record['path'].unlink(missing_ok=True)
+
+    def _check_row_idle(self, body):
+        if body.get('row') and any(j.get('basic_row') == body['row'] and j['state'] in ('queued', 'running') for j in self.jobs.values()):
+            raise ValueError('Finish or cancel training before editing this row.')
+
+    def use_classifier(self, body, imported=None):
+        with self.lock, self.store.lock:
+            self._check_row_idle(body)
+            scope = [body.get('project', ''), body.get('name', '')]
+            workflow = self.store.index.get('study_workflows', {}).get(self.workflows.key(*scope))
+            if not workflow or workflow.get('mode') != 'basic': raise ValueError('Choose a destination study.')
+            if imported is None:
+                source_ref = body.get('model_ref')
+                source_scope = self.classifiers.scope(source_ref)
+                source_workflow = self.store.index.get('study_workflows', {}).get(self.workflows.key(*source_scope), {})
+                if source_workflow.get('mode') != 'basic' or self.workflows.key(*source_scope) in self.store.index.get('deleted_studies', {}):
+                    raise ValueError('Choose a classifier from an active study.')
+                folder, state = self.artifacts.snapshot(source_ref)
+            else: folder, state = imported
+            before = copy.deepcopy(self.store.index)
+            ident, entry, created = self.artifacts.stage(folder, state, scope)
+            try:
+                self.store.index.setdefault('classifier_artifacts', {})[ident] = entry
+                row = self.workflows.update_row(*scope, {**body, 'source': 'saved', 'model_ref': {'artifact': ident}})
+                return row
+            except Exception:
+                self.store.index = before
+                if created: shutil.rmtree(entry['folder'], ignore_errors=True)
+                raise
+
+    def export_classifier(self, body):
+        with self.lock:
+            for token, record in list(self.archive_exports.items()):
+                if record['expires'] < time.time():
+                    record['path'].unlink(missing_ok=True); self.archive_exports.pop(token)
+            with tempfile.NamedTemporaryFile(prefix='tem-classifier-', suffix='.zip', delete=False) as temp:
+                path = Path(temp.name)
+            try: state = self.artifacts.export(body.get('model_ref'), path)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            token = uuid.uuid4().hex
+            filename = (re.sub(r'[^\w.-]+', '_', state['label']).strip('._')[:100] or 'classifier') + '.tem-classifier.zip'
+            self.archive_exports[token] = dict(path=path, filename=filename, expires=time.time() + 3600)
+            return dict(download='/api/segmentation/study-archive?token=' + token, filename=filename)
+
+    def import_classifier_upload(self, stream, size, body):
+        if not 0 < size <= MAX_CLASSIFIER_BYTES: raise ValueError('Choose a classifier archive smaller than 1 GB.')
+        with tempfile.TemporaryDirectory(prefix='tem-classifier-') as temporary:
+            folder = Path(temporary); path = folder / 'upload.zip'
+            with path.open('wb') as dst:
+                remaining = size
+                while remaining:
+                    chunk = stream.read(min(1024 * 1024, remaining))
+                    if not chunk: raise ValueError('Classifier upload was interrupted.')
+                    dst.write(chunk); remaining -= len(chunk)
+            state = self.artifacts.unpack(path, folder)
+            return self.use_classifier(body, (folder, state))
 
     def export_study(self, body):
         with self.lock:
@@ -882,6 +969,8 @@ class Segmentation:
                          any(i['image_id'] in ids for i in j.get('training_images', []))) for j in self.jobs.values()):
                     raise ValueError('Finish or cancel Fiji jobs using this study before rebuilding its training sets.')
                 return self.workflows.rebuild_rows(project, name, body)
+        if action == 'use-classifier': return self.use_classifier(body)
+        if action == 'export-classifier': return self.export_classifier(body)
         if action == 'basic-row':
             with self.lock:
                 if body.get('row') and any(j.get('basic_row') == body['row'] and j['state'] in ('queued', 'running') for j in self.jobs.values()):

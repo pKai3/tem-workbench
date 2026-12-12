@@ -1,7 +1,7 @@
 /* Result selection is separate from model assignment and the working draft. */
 (() => {
  'use strict';
- const refKey=ref=>ref?ref.image+'/'+ref.version:'';
+ const refKey=ref=>ref?.artifact?'artifact/'+ref.artifact:ref?ref.image+'/'+ref.version:'';
  function commonClasses(entries){return entries.length?entries[0].classes.filter(c=>entries.every(e=>e.classes.includes(c))):[]}
  function uniqueResults(entries){const groups=new Map();for(const e of entries){const key=e.image+'/'+(e.model_sha256||refKey(e.model_ref)||e.version);groups.set(key,e)}return [...groups.values()]}
  function groupedResults(entries,catalog,workflow,name){

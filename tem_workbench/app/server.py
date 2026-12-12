@@ -1038,7 +1038,7 @@ def make_handler(app):
                 if url.path in ('/segmentation', '/segmentation.js', '/segmentation-models.js', '/segmentation-compare.js', '/segmentation-grouping.js', '/segmentation-import.js', '/image-browser.js', '/segmentation-viewer.js', '/segmentation.css'):
                     name = 'segmentation.html' if url.path == '/segmentation' else url.path[1:]
                     self.send((ROOT/'web'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
-                elif url.path in ('/image-metadata.js', '/segmentation-details.js', '/segmentation-basic.js', '/segmentation-preview.js', '/segmentation-output.js'):
+                elif url.path in ('/segmentation-classifier-picker.js', '/image-metadata.js', '/segmentation-details.js', '/segmentation-basic.js', '/segmentation-preview.js', '/segmentation-output.js'):
                     self.send((ROOT/'web'/url.path[1:]).read_bytes(), 'application/javascript')
                 elif url.path == '/api/segmentation/study-archive':
                     path = app.segmentation.archive_download(query.get('token', [''])[0])
@@ -1201,6 +1201,14 @@ def make_handler(app):
                     self.send({'error': 'Reload the workbench to reconnect.'}, status=403); return
                 size=int(self.headers.get('Content-Length', 0))
                 url = urlparse(self.path)
+                if url.path == '/api/segmentation/import-classifier':
+                    query = parse_qs(url.query)
+                    if self.headers.get('Content-Type', '').split(';')[0] != 'application/zip':
+                        raise ValueError('Expected a classifier ZIP upload.')
+                    fields = {key: query.get(key, [''])[0] for key in ('project', 'name', 'row')}
+                    fields['revision'] = int(query.get('revision', ['0'])[0])
+                    self.send(app.segmentation.import_classifier_upload(self.rfile, size, fields))
+                    return
                 if url.path == '/api/segmentation/import-study':
                     query = parse_qs(url.query)
                     if self.headers.get('Content-Type', '').split(';')[0] != 'application/zip':

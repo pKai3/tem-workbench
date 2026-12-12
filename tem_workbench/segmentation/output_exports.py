@@ -8,6 +8,7 @@ import re
 import zipfile
 
 from .classifiers import Classifiers, group_path
+from .artifacts import ref_key
 
 
 def export_outputs(store, body, destination):
@@ -23,7 +24,7 @@ def export_outputs(store, body, destination):
         raise ValueError('Choose whether to include self-applied results.')
     manifest = dict(schema='segmentation-output-export-v1', study=name, project=project,
                     kind=kind, include_self_applied=include_self, results=[], excluded_self_applied=0)
-    models = {(v['ref']['image'], v['ref']['version']): dict(classifier_id=f['id'], classifier=f['name'], model_version=v['number'])
+    models = {ref_key(v['ref']): dict(classifier_id=f['id'], classifier=f['name'], model_version=v['number'])
               for f in Classifiers(store).catalog() for v in f['versions']}
     seen = set()
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
@@ -47,7 +48,7 @@ def export_outputs(store, body, destination):
                 manifest['excluded_self_applied'] += 1
                 continue
             ref = metadata.get('model_ref') or {}
-            model = models.get((ref.get('image'), ref.get('version')), {})
+            model = models.get(ref_key(ref), {})
             stem = re.sub(r'[^\w.-]', '_', study['name'] + '_' + model.get('classifier', 'classifier') + '_v' + str(model.get('model_version', '?')) + '_' + phase)[:150]
             filename = f'{len(manifest["results"])+1:04d}_{stem}_P{cutoff:g}.{ "tif" if kind == "tif" else "png"}'
             blob, _ = store.mask_export(sid, vid, phase, cutoff, kind, opacity)
@@ -55,7 +56,7 @@ def export_outputs(store, body, destination):
             manifest['results'].append(dict(file=filename, image=study['name'], image_id=sid,
                 version=vid, phase=phase, cutoff_percent=cutoff, overlay_opacity=opacity, **model,
                 selected_area_percent=metadata['selected_area_percent'], calibration=study['calibration'],
-                **{k: metadata.get(k) for k in ('model_ref', 'model_sha256', 'self_applied', 'training_image_ids')}))
+                **{k: metadata.get(k) for k in ('model_ref', 'model_sha256', 'self_applied', 'training_image_ids', 'model_origin', 'external_training')}))
         if not manifest['results']:
             raise ValueError('No results remain after excluding self-applied images.')
         archive.writestr('manifest.json', json.dumps(manifest, indent=2, allow_nan=False))

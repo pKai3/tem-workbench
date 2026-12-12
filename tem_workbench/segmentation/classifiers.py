@@ -8,6 +8,7 @@ import uuid
 import zipfile
 
 from .store import digest, safe_file, read_json, signature
+from .artifacts import Artifacts
 
 
 def group_path(image):
@@ -44,10 +45,22 @@ class Classifiers:
             family['versions'].sort(key=lambda v: v['saved_at'])
             for number, version in enumerate(family['versions'], 1): version['number'] = number
             family['versions'] = [v for v in family['versions'] if not v.pop('deleted')]
-        return [f for f in families.values() if f['versions']]
+        result = [f for f in families.values() if f['versions']]
+        for ident, entry in self.store.index.get('classifier_artifacts', {}).items():
+            folder = self.store.path.parent / entry['folder']
+            if not (folder / 'session.json').is_file() or not (folder / 'classifier.model').is_file(): continue
+            state = read_json(folder / 'session.json')
+            result.append(dict(id='artifact-' + ident, name=state['label'], scope=entry['scope'],
+                artifact=True, origin=state['origin'], versions=[dict(ref={'artifact': ident}, number=1,
+                    label=state['label'], saved_at=state['saved_at'], classes=state['classes'], settings=state['settings'],
+                    training_images=[], legacy_image=None, external_training=state.get('external_training', []),
+                    origin=state['origin'], provenance=state.get('model_training_status', 'Training provenance unknown'),
+                    sha256=state['file_sha256']['classifier.model'])]))
+        return result
 
     def resolve(self, ref):
         if not isinstance(ref, dict): raise ValueError('Choose a saved classifier version.')
+        if 'artifact' in ref: return Artifacts(self.store).resolve(ref)
         if ref.get('version') not in self.store.study(ref.get('image'))['versions']:
             raise ValueError('Restore this deleted classifier version before using it.')
         folder, state = self.store.version(ref.get('image'), ref.get('version'))
@@ -56,6 +69,11 @@ class Classifiers:
         if expected and digest(safe_file(folder, state['classifier'])) != expected:
             raise ValueError('Saved classifier checksum mismatch.')
         return folder, state
+
+    def scope(self, ref):
+        if not isinstance(ref, dict): raise ValueError('Choose a saved classifier.')
+        if ref.get('artifact'): return Artifacts(self.store).scope(ref)
+        return group_path(self.store.study(ref['image']))[:2]
 
     @staticmethod
     def key(path): return json.dumps(path, ensure_ascii=False, separators=(',', ':'))
@@ -68,6 +86,7 @@ class Classifiers:
                            if f['id'] == selection.get('family')), None)
             if not family: raise ValueError('This classifier has no available versions.')
             return copy.deepcopy(family['versions'][-1]['ref'])
+        if 'artifact' in selection: return {'artifact': selection['artifact']}
         return {'image': selection.get('image'), 'version': selection.get('version')}
 
     def effective(self, image, assignments=None, catalog=None):
@@ -90,8 +109,7 @@ class Classifiers:
         if ref:
             resolved = self.assignment_ref(ref)
             self.resolve(resolved)
-            source = self.store.study(resolved['image'])
-            if group_path(source)[:2] != group_path(image)[:2]:
+            if self.scope(resolved) != group_path(image)[:2]:
                 raise ValueError('Choose a classifier from this study.')
             ref = {'family': ref['family'], 'follow_latest': True} if ref.get('follow_latest') else resolved
         with self.store.lock:
@@ -115,6 +133,7 @@ class Classifiers:
             assignments = self.store.index.setdefault('classifier_assignments', {})
             choices = self.store.index.get('classifier_assignment_choices', {})
             for model in candidates:
+                if model['ref'].get('artifact'): continue
                 targets = [i['image_id'] for i in model['training_images']] or [model['legacy_image']]
                 source = self.store.study(model['ref']['image'])
                 for sid in targets:
@@ -183,6 +202,7 @@ class Classifiers:
         image = self.store.study(sid)
         if family_id:
             family = next((f for f in self.catalog() if f['id'] == family_id), None)
+            if family and family.get('artifact'): raise ValueError('Start a local training set instead of retraining a saved classifier copy.')
             if not family or family['scope'] != group_path(image)[:2]:
                 raise ValueError('Choose a classifier in this study.')
             return {k: family[k] for k in ('id', 'name')}
@@ -199,11 +219,12 @@ class Classifiers:
                 single = [i['image_id'] for i in state.get('training_images', [])] == [image['id']]
                 self_trained = not state.get('model_ref') and (single or
                     not state.get('training_images') and state.get('model_training_status') == 'matches saved annotations and settings')
+                provenance = self.store.result_provenance(image['id'], vid, state)
                 predictions.append({'version': vid, 'model_ref': state.get('model_ref') or
                                     {'image': image['id'], 'version': vid}, 'label': state['label'],
                                     'self_trained': self_trained, 'classes': state['classes'],
-                                    **self.store.result_provenance(image['id'], vid, state),
-                                    'model_sha256': state.get('file_sha256', {}).get(state.get('classifier'))})
+                                    **provenance,
+                                    'model_sha256': state.get('file_sha256', {}).get(state.get('classifier')) or provenance.get('model_sha256')})
         latest = predictions[-1] if predictions else None
         return {'assignment': assigned, 'latest_prediction': latest,
                 'prediction_needed': bool(assigned and (not latest or latest['model_ref'] != assigned['ref'])),

@@ -38,3 +38,5 @@ outputs/
 /.tem-repeat-regions.cache/
 /.tem-segmentation.json
 /.tem-segmentation-runtime/
+
+/.tem-segmentation-models/
