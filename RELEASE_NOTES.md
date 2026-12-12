@@ -1,4 +1,4 @@
-# TEM Workbench — next release
+# TEM Workbench 1.0.45
 
 - Add the guided **Segmentation** workspace: **Import → Prepare → Train → Output → Compare**. Import multiple images, review metadata and calibration, group by sample/conditions, and prepare explicit training/application sets with thumbnails.
 - Train one classifier from one or several labelled images. Autosave strokes, refine training overlays, reuse unchanged training/predictions, and apply ready classifiers to their selected images. Self-applied and shared images are identified clearly.
