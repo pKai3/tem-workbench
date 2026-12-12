@@ -38,6 +38,8 @@ Verification: **73 focused Python checks** and **90 JavaScript suites** pass. Th
 
 ## Class-name autosave on popup exit — completed locally 12 December 2026
 
+Implementation: `ed84397`.
+
 Class-name edits now save when leaving the Training classes popup, without pressing Enter or Rename on each field. Closing with × or Escape validates all names together and waits for the existing draft save, with visible progress. Blank/duplicate names and failed saves keep the popup open with the entered values and error. Adding/removing a class or using Rename retains pending edits in the other name fields. Names can be swapped together; class order, stroke indices and saved classifier versions are preserved, and edits remain undoable. The separate duplicate-images report below remains deferred.
 
 Verification: all 91 JavaScript suites pass. Isolated browser checks passed for multiple edited names, × and Escape, persistence after reload, blank/duplicate validation, atomic name swaps, failed-save retry, retained edits during add/remove and Undo. No browser errors or research-data changes. Frontend only: reload the page; no engine restart, version bump or release required.
