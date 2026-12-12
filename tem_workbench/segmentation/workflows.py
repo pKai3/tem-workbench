@@ -26,6 +26,80 @@ class Workflows:
                 record['classifier_rows'] = rows
         return records
 
+    def update_phase_group(self, project, name, body):
+        """Analysis-only names; never mutate a classifier or its native classes."""
+        with self.store.lock:
+            key = self.key(project, name)
+            record = self.store.index.get('study_workflows', {}).get(key)
+            if not record or key in self.store.index.get('deleted_studies', {}):
+                raise ValueError('Choose an active study.')
+            revision = record.get('phase_groups_revision', 0)
+            if body.get('revision') != revision:
+                raise ValueError('Phase groups changed in another window. Refresh before editing.')
+            groups = copy.deepcopy(record.get('phase_groups', []))
+            group = next((g for g in groups if g['id'] == body.get('group_id')), None)
+            if body.get('group_id') and group is None:
+                raise ValueError('This phase group no longer exists.')
+            if body.get('remove'):
+                if group is None: raise ValueError('Choose a phase group to remove.')
+                groups.remove(group)
+            else:
+                title, phases = body.get('group_name'), body.get('phases')
+                if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
+                    raise ValueError('Use a phase-group name of 1–80 characters.')
+                title = title.strip()
+                if any(g['id'] != body.get('group_id') and g['name'].casefold() == title.casefold() for g in groups):
+                    raise ValueError('A phase group already has this name.')
+                if (not isinstance(phases, list) or not 2 <= len(phases) <= 32
+                        or any(not isinstance(p, str) or not p for p in phases) or len(set(phases)) != len(phases)):
+                    raise ValueError('Choose at least two distinct source classes.')
+                class_sets = []
+                for image in self.store.list():
+                    if group_path(image)[:2] != [project, name] or image.get('removed_from_study_at'): continue
+                    class_sets.append(self.store.draft(image['id'])['classes'])
+                    class_sets.extend(self.store.version(image['id'], v)[1]['classes'] for v in image['versions'])
+                if not any(set(phases) <= set(classes) for classes in class_sets):
+                    raise ValueError('Choose source classes that occur together in this study.')
+                if any(title in classes for classes in class_sets):
+                    raise ValueError('Use a group name different from the source class names.')
+                if group is None:
+                    if len(groups) >= 32: raise ValueError('Use at most 32 phase groups per study.')
+                    group = dict(id=uuid.uuid4().hex); groups.append(group)
+                group.update(name=title, phases=list(phases), combination='union')
+            previous = copy.deepcopy(record)
+            try:
+                record.update(phase_groups=groups, phase_groups_revision=revision + 1)
+                self.store.save_index()
+            except Exception:
+                record.clear(); record.update(previous); raise
+            return dict(phase_groups=groups, phase_groups_revision=revision + 1,
+                        group_id=None if body.get('remove') else group['id'])
+
+    def phase_group_summary(self, sid, vid, group_id, cutoffs, revision=None):
+        """Calculate the union from pixels, not from summed marginal histograms."""
+        import math
+        import numpy as np
+        image = self.store.study(sid)
+        with self.store.lock:
+            record = self.store.index.get('study_workflows', {}).get(self.key(*group_path(image)[:2]), {})
+            if revision is not None and revision != record.get('phase_groups_revision', 0):
+                raise ValueError('Phase groups changed. Refresh before exporting.')
+            group = copy.deepcopy(next((g for g in record.get('phase_groups', []) if g['id'] == group_id), None))
+        if group is None: raise ValueError('Choose a saved phase group from this study.')
+        if not isinstance(cutoffs, dict) or set(cutoffs) != set(group['phases']):
+            raise ValueError('Supply a cutoff for every source class in the group.')
+        combined, components = None, []
+        for phase in group['phases']:
+            cut = float(cutoffs[phase])
+            if not math.isfinite(cut) or not 0 <= cut <= 100:
+                raise ValueError('Cutoff must be between 0 and 100.')
+            mask = self.store.probability(sid, vid, phase).astype(np.float64) >= cut / 100
+            combined = mask.copy() if combined is None else combined | mask
+            components.append(dict(name=phase, cutoff_percent=cut, selected_area_percent=float(mask.mean()*100)))
+        return dict(phase=group['name'], phase_group=copy.deepcopy(group), phases=components,
+                    combination='union', selected_area_percent=float(combined.mean()*100),
+                    selected_pixels=int(combined.sum()))
+
     def rows(self, record, catalog=None):
         rows = copy.deepcopy(record.get('classifier_rows', []))
         if record.get('classifier_rows_explicit'): return self.named_rows(rows)

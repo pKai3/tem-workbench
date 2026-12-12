@@ -123,7 +123,7 @@ class Segmentation:
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
                     'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
-                    'classifier_reuse': True, 'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
+                    'phase_groups': True, 'classifier_reuse': True, 'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
                         {**copy.deepcopy(value), 'mode': self.store.index.get('study_workflows', {}).get(key, {}).get('mode', 'advanced')}
                         for key, value in deleted.items()],
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
@@ -964,6 +964,10 @@ class Segmentation:
                 return self.workflows.set_deleted(project, name, action == 'delete-study')
         if action == 'create-basic-study': return self.workflows.create(body.get('project', ''), body.get('name', ''))
         if action == 'study-grouping': return self.workflows.update_grouping(body.get('project', ''), body.get('name', ''), body)
+        if action == 'study-phase-group':
+            return self.workflows.update_phase_group(body.get('project', ''), body.get('name', ''), body)
+        if action == 'phase-group-summary':
+            return self.workflows.phase_group_summary(body['study'], body['version'], body['group_id'], body.get('cutoffs'), body.get('revision'))
         if action == 'rebuild-training-sets':
             with self.lock:
                 project, name = body.get('project', ''), body.get('name', '')

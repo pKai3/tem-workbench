@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {linkedMask,maskArea,combinePhases,tiff}=require('../web/segmentation-viewer.js');
+const {phaseGroups,phaseOptions,linkedMask,maskArea,combinePhases,tiff}=require('../web/segmentation-viewer.js');
 const {removedImageGroups}=require('../web/segmentation.js');
 const channels=[{name:'Light Alpha',gray:Uint8Array.from([90,0,50,49,30])},{name:'Dark Alpha',gray:Uint8Array.from([95,90,0,49,30])}];
 const masks=linkedMask(channels,{'Light Alpha':50,'Dark Alpha':90});
@@ -19,3 +19,8 @@ assert.equal(removedImageGroups([{id:'a',membership_key:'one',created_at:1},{id:
 assert.equal(removedImageGroups([{id:'a',membership_key:'one'}],[{id:'c',membership_key:'one'}])[0].active,true);
 assert.equal(removedImageGroups([{id:'a'},{id:'b'}]).length,2,'Unknown provenance must not collapse images');
 console.log('Linked phase union, independent thresholds, provenance, immutable inputs and duplicate grouping passed.');
+
+const group={id:'alpha',name:'Alpha',phases:['Light Alpha','Dark Alpha']};
+assert.deepEqual(phaseGroups(['Beta','Light Alpha'],[group]),[],'Missing components must never create a partial linked group');
+assert.deepEqual(phaseOptions(['Light Alpha','Dark Alpha'],[group]),[['Light Alpha','Light Alpha'],['Dark Alpha','Dark Alpha'],['group:alpha','Alpha · linked']]);
+assert.deepEqual(phaseGroups(['Light Alpha','Dark Alpha'],null),[]);

@@ -17,11 +17,35 @@
   const combined=entries(first).map((entry,i)=>({...entry,phases:results.map((d,j)=>{const v=entries(d)[i];if(!v||v.id!==entry.id||(v.study?.id||d.study?.id)!==(entry.study?.id||first.study?.id))throw new Error('Phase results do not match.');return{name:names[j],score:v.score,hist:v.hist}})}));
   return{...first,channel:names.join(' + '),phase_names:names,...(first.entries?{entries:combined}:{versions:combined})};
  }
- function phasePicker(host,classes,selected,onApply){
-  const details=document.createElement('details'),summary=document.createElement('summary'),box=document.createElement('div');details.className='seg-phase-picker';summary.textContent='Link phases…';box.className='seg-phase-picker-body';details.append(summary,box);host.append(details);
-  const fields=classes.map(name=>{const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.checked=selected.includes(name);label.className='seg-check';label.append(input,document.createTextNode(name));box.append(label);return{name,input}});
-  const apply=document.createElement('button');apply.type='button';apply.textContent='Apply';apply.disabled=!selected.length;const update=()=>apply.disabled=!fields.some(f=>f.input.checked);fields.forEach(f=>f.input.onchange=update);
-  apply.onclick=()=>{const names=fields.filter(f=>f.input.checked).map(f=>f.name);if(names.length){details.open=false;onApply(names)}};box.append(apply);return details;
+ function phaseGroups(classes,groups=[]){return (Array.isArray(groups)?groups:[]).filter(g=>g&&typeof g.id==='string'&&typeof g.name==='string'&&Array.isArray(g.phases)&&g.phases.length>1&&g.phases.every(p=>classes.includes(p)))}
+ function phaseOptions(classes,groups=[]){return [...classes.map(c=>[c,c]),...phaseGroups(classes,groups).map(g=>['group:'+g.id,g.name+' · linked'])]}
+ function phasePicker(host,classes,selected,onApply,settings={}){
+  const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
+  const details=el('details'),summary=el('summary','Link phases…'),box=el('div');details.className='seg-phase-picker';box.className='seg-phase-picker-body';details.append(summary,box);host.append(details);
+  const workflow=settings.workflow,persistent=Boolean(workflow&&settings.api),groups=phaseGroups(classes,workflow?.phase_groups);
+  let chooser,title,error,remove,busy=false;
+  if(persistent){
+   const label=el('label','Saved group');chooser=el('select');chooser.setAttribute('aria-label','Saved phase group');
+   for(const[value,text]of [['','New group'],...groups.map(g=>[g.id,g.name])]){const o=el('option',text);o.value=value;chooser.append(o)}label.append(chooser);box.append(label);
+   const named=el('label','Group name');title=el('input');title.maxLength=80;title.placeholder='e.g. Alpha';named.append(title);box.append(named);
+   summary.title='Save a named group for this study. Source classes and their thresholds stay separate.';
+  }
+  const fields=classes.map(name=>{const label=el('label'),input=el('input');input.type='checkbox';input.checked=selected.includes(name);label.className='seg-check';label.append(input,document.createTextNode(name));box.append(label);return{name,input}});
+  const apply=el('button',persistent?'Save for study':'Apply');apply.type='button';
+  const update=()=>{apply.disabled=busy||fields.filter(f=>f.input.checked).length<(persistent?2:1)||(persistent&&!title.value.trim());if(remove)remove.disabled=busy||!chooser.value};
+  fields.forEach(f=>f.input.onchange=update);
+  if(persistent){
+   error=el('p');error.className='seg-phase-error';error.setAttribute('role','alert');
+   remove=el('button','Remove group');remove.type='button';
+   const fill=()=>{const g=groups.find(g=>g.id===chooser.value);title.value=g?.name||'';if(g)fields.forEach(f=>f.input.checked=g.phases.includes(f.name));update()};
+   chooser.onchange=fill;title.oninput=update;chooser.value=settings.groupId||'';fill();
+   async function save(deleting){busy=true;apply.textContent=deleting?'Removing…':'Saving…';error.textContent='';update();chooser.disabled=title.disabled=true;fields.forEach(f=>f.input.disabled=true);
+    try{const result=await settings.api('study-phase-group',{project:workflow.project,name:workflow.name,revision:workflow.phase_groups_revision||0,group_id:chooser.value||undefined,group_name:title.value,phases:fields.filter(f=>f.input.checked).map(f=>f.name),remove:deleting});Object.assign(workflow,{phase_groups:result.phase_groups,phase_groups_revision:result.phase_groups_revision});details.open=false;settings.onSaved?.(result.phase_groups.find(g=>g.id===result.group_id)||null)}
+    catch(e){error.textContent=e.message}finally{busy=false;apply.textContent='Save for study';chooser.disabled=title.disabled=false;fields.forEach(f=>f.input.disabled=false);update()}
+   }
+   apply.onclick=()=>save(false);remove.onclick=()=>save(true);box.append(apply,remove,error);
+  }else{apply.onclick=()=>{const names=fields.filter(f=>f.input.checked).map(f=>f.name);if(names.length){details.open=false;onApply(names)}};box.append(apply)}
+  update();return details;
  }
  function wheelAction(event,mode='trackpad'){
   const unit=event.deltaMode===1?16:event.deltaMode===2?800:1;
@@ -71,7 +95,7 @@
   if(selected>=0){const color=channels[selected].color,percent=curves[selected][cutoff];add('line',{x1:x(cutoff),x2:x(cutoff),y1:m.t,y2:H-m.b,stroke:color,'stroke-dasharray':'4 3'});add('circle',{cx:x(cutoff),cy:y(percent),r:5,fill:color});const right=cutoff>80;add('text',{x:x(cutoff)+(right?-10:10),y:Math.max(m.t+14,Math.min(H-m.b-8,y(percent)-10)),fill:color,'font-size':14,'font-weight':700,'text-anchor':right?'end':'start'},percent.toFixed(2)+'%')}
  }
  function download(name,blob){const link=document.createElement('a'),url=URL.createObjectURL(blob);link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000)}
- if(typeof module==='object')module.exports={linkedMask,maskArea,combinePhases,area,cutoffCurve,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,changeViews};
+ if(typeof module==='object')module.exports={phaseGroups,phaseOptions,linkedMask,maskArea,combinePhases,area,cutoffCurve,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,changeViews};
  if(typeof document==='undefined')return;
  async function pixels(base64){const image=new Image();image.src='data:image/png;base64,'+base64;await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0);const rgba=ctx.getImageData(0,0,c.width,c.height).data;return{image,gray:Uint8Array.from({length:c.width*c.height},(_,i)=>rgba[i*4])}}
  async function mount(root,data,isCurrent=()=>true,choices=[],options={}){
@@ -145,7 +169,7 @@
   const legend=node('div');legend.className='seg-chart-legend';versions.forEach((v,i)=>{const item=node('span',letters[i]+' · '+v.study.name+' · '+(v.display_classifier_label||v.classifier_label||v.label));item.style.color=colors[i];legend.append(item)});if(!options.single)root.append(legend);
   const charts=node('div');charts.className='seg-chart-grid';if(!options.single)root.append(charts);const chartNodes=(options.single?[]:multi?[false]:[false,true]).map(()=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('role','img');charts.append(svg);return svg});
   if(!options.single)root.append(button('Export cutoff settings',()=>download('segmentation-cutoffs.json',new Blob([JSON.stringify(metadata(),null,2)],{type:'application/json'}))));
-  function metadata(){return{channel:data.channel,same_image:sameImage,versions:versions.map((v,i)=>({id:v.id,study:v.study,label:v.label,model_ref:v.model_ref,classifier:v.classifier_label,model_sha256:v.model_sha256,training_signature:v.training_signature,self_applied:v.self_applied,training_image_ids:v.training_image_ids,settings:v.settings,cutoff_percent:multi?null:cuts[i],phases:v.channels.map(c=>({name:c.name,cutoff_percent:phaseCuts[i][c.name]})),combination:multi?'union':'single',selected_area_percent:areas[i]})),scope:'complete specimen ROI of each image',exported_at:new Date().toISOString()}}
+  function metadata(){return{channel:data.channel,phase_group:data.phase_group||null,same_image:sameImage,versions:versions.map((v,i)=>({id:v.id,study:v.study,label:v.label,model_ref:v.model_ref,classifier:v.classifier_label,model_sha256:v.model_sha256,training_signature:v.training_signature,self_applied:v.self_applied,training_image_ids:v.training_image_ids,settings:v.settings,cutoff_percent:multi?null:cuts[i],phases:v.channels.map(c=>({name:c.name,cutoff_percent:phaseCuts[i][c.name],selected_area_percent:area(c.hist,phaseCuts[i][c.name])})),combination:multi?'union':'single',selected_area_percent:areas[i]})),scope:'complete specimen ROI of each image',exported_at:new Date().toISOString()}}
   function selectCut(i,value,name=versions[i].channels[0].name){const cut=Math.max(0,Math.min(100,Math.round(value||0)));phaseCuts[i][name]=cut;if(linked)phaseCuts.forEach(row=>{if(name in row)row[name]=cut});cuts.forEach((_,j)=>cuts[j]=phaseCuts[j][versions[j].channels[0].name]);phaseFields.forEach(f=>f.field.value=f.range.value=phaseCuts[f.i][f.name]);if(!computeFrame)computeFrame=requestAnimationFrame(()=>{computeFrame=0;if(!destroyed)compute()})}
   function selectionState(){return{cutoffs:cuts.slice(),phase_cutoffs:phaseCuts.map(c=>({...c})),views:views.map(v=>({...v})),opacity,display:mode,navigation:navigation.value,link_zoom:linkZoom,link_cutoffs:linked}}
   function paint(index,target,displayMode=mode){const v=versions[index],w=v.study.width,h=v.study.height;target.width=w;target.height=h;const ctx=target.getContext('2d'),im=ctx.createImageData(w,h),out=im.data,scores=v.gray;
@@ -170,8 +194,8 @@
     const used=[];cuts.forEach((cut,j)=>curves.forEach((curve,i)=>{const primary=i===j;add('circle',{cx:x(cut),cy:y(curve[cut]),r:primary?5:3,fill:colors[i],opacity:primary?1:.45});if(!detail)return;const left=j===0||x(cut)>W-110,tx=x(cut)+(left?-12:12);let ty=y(curve[cut]);for(let k=0;k<12;k++){const candidate=y(curve[cut])+Math.ceil(k/2)*21*(k%2?1:-1);if(candidate<m.t+28||candidate>H-m.b-8)continue;if(!used.some(p=>Math.abs(p[0]-tx)<80&&Math.abs(p[1]-candidate)<20)){ty=candidate;break}}used.push([tx,ty]);add('line',{x1:x(cut),y1:y(curve[cut]),x2:tx,y2:ty,stroke:colors[i],opacity:primary?1:.4});add('text',{x:tx,y:ty+4,fill:colors[i],stroke:'#171e27','stroke-width':3,'paint-order':'stroke','font-size':primary?16:12,'font-weight':primary?700:400,opacity:primary?1:.55,'text-anchor':left?'end':'start'},curve[cut].toFixed(2)+'%')}));
    });
   }
-  function exportMask(i,kind){const v=versions[i],name=(v.study.name+'_'+v.label+'_'+v.channels.map(c=>c.name+'_P'+phaseCuts[i][c.name]).join('_OR_')).replace(/[^\w.-]/g,'_');if(kind==='tif'){const bytes=masks[i];download(name+'.tif',new Blob([tiff(bytes,v.study.width,v.study.height,{...metadata(),calibration:v.study.calibration,selected_image:v.study.id,selected_version:v.id,cutoff_percent:multi?null:cuts[i],phases:v.channels.map(c=>({name:c.name,cutoff_percent:phaseCuts[i][c.name]})),combination:multi?'union':'single',selected_pixels:bytes.reduce((a,b)=>a+(b?1:0),0)})],{type:'image/tiff'}));return}const c=node('canvas');paint(i,c,kind==='overlay'?'overlay':'mask');c.toBlob(blob=>download(name+'_'+kind+'.png',blob),'image/png')}
+  function exportMask(i,kind){const v=versions[i],name=(v.study.name+'_'+v.label+'_'+v.channels.map(c=>c.name+'_P'+phaseCuts[i][c.name]).join('_OR_')).replace(/[^\w.-]/g,'_');if(kind==='tif'){const bytes=masks[i];download(name+'.tif',new Blob([tiff(bytes,v.study.width,v.study.height,{...metadata(),calibration:v.study.calibration,selected_image:v.study.id,selected_version:v.id,cutoff_percent:multi?null:cuts[i],phases:v.channels.map(c=>({name:c.name,cutoff_percent:phaseCuts[i][c.name],selected_area_percent:area(c.hist,phaseCuts[i][c.name])})),combination:multi?'union':'single',selected_pixels:bytes.reduce((a,b)=>a+(b?1:0),0)})],{type:'image/tiff'}));return}const c=node('canvas');paint(i,c,kind==='overlay'?'overlay':'mask');c.toBlob(blob=>download(name+'_'+kind+'.png',blob),'image/png')}
   compute();return{snapshot:()=>({...data,selection:selectionState()}),destroy:()=>{destroyed=true;document.removeEventListener('keydown',keyDown);window.removeEventListener('keyup',keyUp);window.removeEventListener('blur',blur);window.removeEventListener('segmentation-navigation',navigationChanged);cancelAnimationFrame(raf);cancelAnimationFrame(computeFrame);observers.forEach(o=>o.disconnect())}};
  }
- window.SegmentationViewer={linkedMask,maskArea,combinePhases,phasePicker,mount,download,area,cutoffCurve,renderCutoffChart,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
+ window.SegmentationViewer={phaseGroups,phaseOptions,linkedMask,maskArea,combinePhases,phasePicker,mount,download,area,cutoffCurve,renderCutoffChart,threshold,tiff,wheelAction,zoomAt,minimumZoom,constrainView,getNavigation,setNavigation,zoomControl,syncZoom,pixels};
 })();
