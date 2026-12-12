@@ -38,6 +38,8 @@ Verification: **73 focused Python checks** and **90 JavaScript suites** pass. Th
 
 ## Import and preparation usability — completed locally 12 December 2026
 
+Implementation: `c5439a8`.
+
 Successful image imports now close the browser and show the study's Import gallery. Stopped/failed imports retain visible progress and retry controls; completed rows are skipped on retry. Entering Prepare automatically creates an initial editable set per group, preferring annotated images and preserving established plans on later visits. The backend rejects duplicate initialization and preserves intentionally emptied plans across reloads. Existing plans still use the reviewed **Rebuild from groups…** action when grouping changes.
 
 Filename sample suggestions use the selected list as context: `B11-1`, `B11-2` and `B14-1` establish samples B11/B14 with numbered replicates. Distinct specimen numbers and composition labels remain intact. Metadata and manual edits take precedence; unrelated or isolated ambiguous hyphen-number names stay reviewable. **Review values… → Suggest samples** stages corrected names for already-imported filename-based labels. **Remove** is visible on Import image cards, with Undo and **Removed images…** restoration in the same stage. Original files, strokes and saved results are retained by the existing removal machinery.
@@ -45,6 +47,8 @@ Filename sample suggestions use the selected list as context: `B11-1`, `B11-2` a
 Verification: 74 focused segmentation Python checks and all 91 JavaScript suites pass. The combined full Python run exercised **906 tests (17 platform/environment skips)**; three sandbox-restricted export/process checks passed with the required access. Isolated browser checks verified contextual import suggestions, successful dialog dismissal to the gallery, failure retention/retry, automatic initial sets, retained pooled edits after reload, reviewed suggestions preserving custom edits, and removal/Undo/Restore. No browser errors or changes to research studies. Restart Workbench after Fiji jobs finish, then reload for backend initialization tracking. No version bump, release or architecture refresh.
 
 ## Footer OCR micro-symbol and voltage errors — corrected locally 12 December 2026
+
+Implementation: `c5439a8`.
 
 The user requested an OCR review, then explicitly delegated the investigation/fix. In U-Net Pipeline 2, seven retained voltage readings were `5.O0kV` (letter O), so the numeric parser omitted voltage; two `20.0kV` readings succeeded. B11-1's original footer visibly says `5.0kV` and `10µm`. Full-footer OCR produced `10pm`, then a restricted character whitelist forced the isolated label into valid but incorrect `10mm`, making calibration 1,000× too large. Candidate scoring also incorrectly counted the trailing `0kV` inside the malformed voltage as valid.
 
