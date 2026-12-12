@@ -1,4 +1,4 @@
-# TEM Workbench — dependency repair
+# TEM Workbench 1.0.46
 
 - Add **Repair dependencies…** to the Windows and macOS launchers and update window. Repair is available even when missing packages prevent the analysis server from starting or the app is already up to date.
 - Build and validate a fresh Python environment for the installed version before switching the launcher and restarting. Keep application code, studies, images and settings unchanged; retain the previous environment if preparation fails and restore it if activation fails.
