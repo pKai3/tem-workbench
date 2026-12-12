@@ -24,6 +24,8 @@ Local verification: 883 Python tests ran (14 platform/environment skips); the ar
 
 ## U-Net promotion — future proposal, not part of this release
 
+**Design drafted 11 December 2026 (Toronto)** against [`eed18e4`](https://github.com/pKai3/tem-workbench/commit/eed18e4afd7b831d96a8b843cab3beb6a8517ab9). The [U-Net segmentation architecture](unet-segmentation.md) proposes a binary α/β titanium pilot based on Brooke et al., with a separate local model trained from reviewed Weka results and corrections. Compare both models with blind human masks on held-out specimens using mask overlap and β area-fraction error. The entry point, pilot and acceptance criteria remain open. Implementation and task order are unchanged.
+
 Keep the same Import → Prepare → Train → Output → Compare workflow if a U-Net engine is explored. A possible **Promote to U-Net training** action would build a separately identified dataset from reviewed Weka outputs and human corrections, retaining the Weka classifier as the teacher/baseline. It must not present generated masks as independent human ground truth or silently replace the current classifier.
 
 Proposed requirements before implementation:
