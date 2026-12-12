@@ -51,7 +51,7 @@
   if(matches&&stats[0]?.settings)matches=Object.keys(model.settings).every(k=>JSON.stringify(model.settings[k])===JSON.stringify(stats[0].settings[k]));
   const job=config.jobs.find(j=>['queued','running'].includes(j.state)&&(j.basic_row===row.id||row.classifier_id&&j.classifier_family?.id===row.classifier_id));
   const applied=apply.filter(id=>(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(model?.ref))).length;
-  const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train':!matches?'Changes need training':'v'+model.number+' · latest';
+  const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train ('+stats.reduce((n,s)=>n+(s?.strokes||0),0)+' strokes)':!matches?'Changes need training':'v'+model.number+' · latest';
   return{family,model,ready,matches,job,missing,applied,status,targets:apply,canApply:Boolean(ready&&model&&matches&&!job&&apply.length&&apply.every(id=>images.has(id)))};
  }
  function planState(rows,config){
@@ -93,7 +93,7 @@
     for(const s of plan.applicable){
      if(scope!==key)break;
      const images=c.config.studies.filter(i=>s.targets.includes(i.id));
-     await models().applyToImages(images,s.model.ref);count++;
+     await models().applyToImages(images,s.model.ref,false,count>0);count++;
     }
     if(scope===key){$('basic-training-notice').textContent=count+' / '+plan.total+' classifiers applied'+(count<plan.total?' · incomplete sets skipped':'');setMode('output')}
    }finally{busy=false;await refresh();render(true)}
@@ -180,7 +180,7 @@
    const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
    const groups=imageGroups();
    $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!groups.length;$('basic-build-sets').textContent=rows().length?'Rebuild from groups…':'Create sets from groups…';$('basic-build-sets').title='Preview '+groups.length+' grouped sets, then replace the preparation rows. Saved classifiers and outputs are kept.';
-   $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
+   $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next-top').disabled=$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
    const shared=imageUses(rows());
    for(const [index,row]of rows().entries()){
     const s=rowState(row,c.config),tr=node('tr'),left=node('td'),right=node('td');
@@ -211,7 +211,7 @@
   }
   function navigationImages(){const c=context();return c.mode==='train'?(activeRow()?.training_images||[]):c.images.map(i=>i.id)}
   for(const[id,step]of [['basic-image-prev',-1],['basic-image-next',1]])$(id).onclick=guard(async()=>{const ids=navigationImages(),i=ids.indexOf(context().sid),id=ids[i+step];if(id)await openImage(id)});
-  $('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
+  $('basic-prepare-next-top').onclick=$('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
   $('basic-image-details').onclick=()=>$('field-details').click();$('basic-back-prepare').onclick=() =>setMode('prepare');$('basic-import-next').onclick=()=>setMode('prepare');
   return{render,activeModel:()=>rowState(activeRow()||{},context().config).model,openSettings:async()=>{const row=activeRow();if(row?.training_images.length&&context().sid!==row.training_images[0])await label(row,row.training_images[0]);$('training-settings').showPopover()},enterTraining:async()=>{const row=activeRow()||rows().find(r=>r.training_images.length);if(row)await label(row);else setMode('prepare')},trainCurrent:()=>{const row=activeRow();if(!row||!row.training_images.includes(context().sid))throw new Error('Add this image to a training row first.');return trainAll()}};
  }};

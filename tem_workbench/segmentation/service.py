@@ -23,6 +23,7 @@ from .store import (Store, FEATURES, atomic_json, read_json, settings, signature
 from .classifiers import Classifiers, group_path
 from .workflows import Workflows
 from .archives import Archives, MAX_BYTES
+from .output_exports import export_outputs
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -116,7 +117,7 @@ class Segmentation:
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
             return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True,
+                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
                     'study_removal': True, 'deleted_studies': copy.deepcopy(list(deleted.values())),
                     'studies': [s for s in images if not s.get('removed_from_study_at')],
                     'removed_images': [s for s in images if s.get('removed_from_study_at')],
@@ -816,6 +817,24 @@ class Segmentation:
             return dict(download='/api/segmentation/study-archive?token=' + token,
                         filename=name + '.tem-study.zip', warnings=manifest['warnings'])
 
+    def export_outputs(self, body):
+        with self.lock:
+            for token, record in list(self.archive_exports.items()):
+                if record['expires'] < time.time():
+                    record['path'].unlink(missing_ok=True); self.archive_exports.pop(token)
+            with tempfile.NamedTemporaryFile(prefix='tem-outputs-', suffix='.zip', delete=False) as temp:
+                path = Path(temp.name)
+            try:
+                manifest = export_outputs(self.store, body, path)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            token = uuid.uuid4().hex
+            filename = body.get('name', 'Study') + '-' + body['kind'] + '.zip'
+            self.archive_exports[token] = dict(path=path, filename=filename, expires=time.time() + 3600)
+            return dict(download='/api/segmentation/study-archive?token=' + token,
+                        filename=filename, count=len(manifest['results']))
+
     def archive_download(self, token):
         with self.lock:
             record = self.archive_exports.get(token)
@@ -840,6 +859,7 @@ class Segmentation:
 
     def api(self, action, body):
         if action == 'export-study': return self.export_study(body)
+        if action == 'export-outputs': return self.export_outputs(body)
         if action in ('delete-study', 'restore-study'):
             with self.lock:
                 project, name = body.get('project', ''), body.get('name', '')

@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from tem_workbench.segmentation.archives import Archives
+from tem_workbench.segmentation.output_exports import export_outputs
 from tem_workbench.segmentation.classifiers import Classifiers, group_path
 from tem_workbench.segmentation.service import Segmentation
 from tem_workbench.segmentation.store import Store, atomic_json, settings, digest
@@ -174,6 +175,58 @@ class StudyArchiveTests(unittest.TestCase):
         path=service.archive_download(export['download'].split('=')[-1]);blob=path.read_bytes()
         result=service.import_study_upload(io.BytesIO(blob),len(blob),'p2')
         self.assertEqual(result['name'],'Study')
+
+    def test_output_archives_preserve_cutoffs_calibration_provenance_and_self_filter(self):
+        target = self.store.create(self.root, 'Field', np.zeros((16,16), np.uint8),
+            self.image['calibration'], dict(project_id='p1'), ['Beta','Alpha'])
+        self.store.organize(target['id'], dict(study_group='Study'))
+        vid, stage = self.store.stage(target['id'])
+        a = np.full((16,16), .7, np.float32)
+        Image.fromarray(a).save(stage/'probabilities.tif', save_all=True, append_images=[Image.fromarray(1-a)])
+        self.store.publish(target['id'], vid, stage, dict(classes=['Beta','Alpha'], settings=settings({}),
+            probabilities='probabilities.tif', model_ref=dict(image=self.sid, version=self.vid)), 'Applied')
+        rows = [dict(image=self.sid,version=self.vid,phase='Beta',cutoff=60),
+                dict(image=target['id'],version=vid,phase='Beta',cutoff=80)]
+        body = dict(project='p1',name='Study',results=rows,include_self_applied=True)
+        for kind in ('tif','png','overlay'):
+            with self.subTest(kind=kind):
+                path = self.root / (kind+'.zip')
+                manifest = export_outputs(self.store,{**body,'kind':kind},path)
+                self.assertEqual([r['selected_area_percent'] for r in manifest['results']],[100,0])
+                self.assertEqual([r['self_applied'] for r in manifest['results']],[True,False])
+                self.assertEqual(manifest['results'][1]['training_image_ids'],[self.sid])
+                self.assertEqual(manifest['results'][0]['calibration'],self.image['calibration'])
+                with zipfile.ZipFile(path) as archive:
+                    self.assertEqual(len(archive.namelist()),4)
+                    self.assertEqual(json.loads(archive.read('manifest.json')),manifest)
+                    self.assertIn('cutoff_percent',archive.read('areas.csv').decode())
+                    with Image.open(io.BytesIO(archive.read(manifest['results'][0]['file']))) as im:
+                        self.assertEqual(im.size,(16,16))
+                        if kind=='tif':
+                            self.assertEqual(float(im.tag_v2[282]),.5)
+                            self.assertIn('cutoff_percent',im.tag_v2[270])
+                filtered = export_outputs(self.store,{**body,'kind':kind,'include_self_applied':False},path)
+                self.assertEqual(len(filtered['results']),1)
+                self.assertEqual(filtered['results'][0]['image_id'],target['id'])
+                self.assertEqual(filtered['excluded_self_applied'],1)
+
+    def test_output_archive_validation_and_download_lifecycle(self):
+        app=SimpleNamespace(config_path=self.root/'config.json',engine=SimpleNamespace(sources=[{'id':'p1'}]))
+        service=Segmentation(app);self.addCleanup(service.close)
+        body=dict(project='p1',name='Study',kind='tif',results=[dict(image=self.sid,version=self.vid,phase='Beta',cutoff=60)])
+        reply=service.api('export-outputs',body)
+        path=service.archive_download(reply['download'].split('=')[-1]);self.assertTrue(path.exists())
+        with zipfile.ZipFile(path) as archive:self.assertEqual(len(json.loads(archive.read('manifest.json'))['results']),1)
+        invalid=[{**body,'project':'different'},{**body,'kind':'bad'},
+                 {**body,'results':body['results']*2},{**body,'include_self_applied':False},
+                 {**body,'results':[{**body['results'][0],'cutoff':float('nan')}]},
+                 {**body,'results':[{**body['results'][0],'opacity':float('nan')}]},
+                 {**body,'results':[{**body['results'][0],'phase':'Unknown'}]}]
+        for request in invalid:
+            with self.subTest(request=request), self.assertRaises((ValueError,KeyError)):
+                service.api('export-outputs',request)
+        self.assertEqual(len(service.archive_exports),1,'Invalid exports do not register partial archives')
+        service.close();self.assertFalse(path.exists())
 
     def test_calibration_edit_preserves_pixels_versions_and_invalid_save_is_atomic(self):
         folder=self.store.folder(self.sid);version=folder/'versions'/self.vid

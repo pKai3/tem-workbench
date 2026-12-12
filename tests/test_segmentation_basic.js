@@ -4,7 +4,7 @@ const a={image:'a',version:'v1'},b={image:'b',version:'v2'};
 const config={studies:[{id:'a'},{id:'b'},{id:'c'}],jobs:[],classifiers:[],image_status:{a:{training:{strokes:1,counts:[1,0],classes:['A','B'],stroke_signature:'a',settings:{trees:200}}},b:{training:{strokes:1,counts:[0,1],classes:['A','B'],stroke_signature:'b'}},c:{predictions:[]}}};
 const row={id:'row',training_images:['a','b'],apply_images:['c']};
 assert.equal(rowState(row,config).ready,true,'Classes may be covered across multiple training images');
-assert.equal(rowState(row,config).status,'Ready to train');
+assert.equal(rowState(row,config).status,'Ready to train (2 strokes)');
 assert.equal(rowState(row,config).canApply,false);
 const family={id:'family',versions:[{ref:a,number:1,settings:{trees:200},training_images:[{image_id:'a',stroke_signature:'a'},{image_id:'b',stroke_signature:'b'}]}]};
 config.classifiers.push(family);row.classifier_id='family';

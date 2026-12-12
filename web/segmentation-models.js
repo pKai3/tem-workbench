@@ -18,7 +18,12 @@
  }))}
  function olderVersionNotice(model){return model?.older?'Older classifier — v'+model.number+'; latest is v'+model.total+'.':''}
  function effective(image,assignments,catalog=[]){const path=pathOf(image);for(const[level,p]of[['image',[...path,image.id]],['condition',path],['sample',path.slice(0,3)],['study',path.slice(0,2)]]){const selection=assignments[JSON.stringify(p)];if(selection){const ref=resolveSelection(selection,catalog);return selection.follow_latest?{level,ref,selection}:{level,ref}}}return null}
- if(typeof module==='object')module.exports={pathOf,effective,key,selectionKey,resolveSelection,trainingBadge,classifierVersions,olderVersionNotice};
+ function predictionProgress(results,jobs=[]){
+  const counts={};for(const result of results){const state=result.reuse_reason==='saved'?'reused':jobs.find(j=>j.id===result.id)?.state||result.state||'queued';counts[state]=(counts[state]||0)+1}
+  const labels={queued:'queued',running:'running',complete:'completed',failed:'failed',cancelled:'cancelled',interrupted:'interrupted',reused:'existing result(s) reused'};
+  return Object.entries(counts).map(([state,n])=>n+' '+(state==='reused'?'existing result'+(n===1?'':'s')+' reused':labels[state]||state)).join(' · ');
+ }
+ if(typeof module==='object')module.exports={pathOf,effective,key,selectionKey,resolveSelection,trainingBadge,classifierVersions,olderVersionNotice,predictionProgress};
  if(typeof document==='undefined')return;
  window.SegmentationModels={trainingBadge,mount({state,flush,api,refresh,openImage,requireFiji,settings,fail}){
   const $=id=>document.getElementById(id),dialog=$('classifier-dialog');
@@ -61,21 +66,21 @@
    select.onchange=guard(async()=>{const ref=assignmentChoices().find(v=>selectionKey(v.selection)===select.value)?.selection||null;try{await api('assign',{study:image.id,level,model_ref:ref});await refresh()}finally{render(true)}});
    return select;
   }
-  let reusedItems=[];
-  function predictionSummary(counts){return [counts.queued&&counts.queued+' queued',counts.saved&&counts.saved+' existing result'+(counts.saved===1?'':'s')+' reused',counts.active&&counts.active+' already queued / running'].filter(Boolean).join(' · ')}
-  async function predictImages(list,overrideRef=null,force=false){
+  let reusedItems=[],predictionBatch=null;
+
+  async function predictImages(list,overrideRef=null,force=false,append=false){
    if(requireFiji())return;
    const {config}=context(),items=list.map(image=>({image,assignment:overrideRef?{ref:resolveSelection(overrideRef,config.classifiers),selection:overrideRef}:assignedTo(image)}));
    if(items.some(x=>!x.assignment))throw new Error('Assign a classifier to every image in this group first.');
-   await flush();const counts={queued:0,saved:0,active:0,results:[]};reusedItems=[];
+   await flush();const counts={queued:0,saved:0,active:0,results:[]},batchScope=JSON.stringify(context().path?.slice(0,2));if(!append){reusedItems=[];predictionBatch=null}
    try{for(const {image,assignment}of items){const result=await api('run',{study:image.id,action:'predict',model_ref:assignment.selection||assignment.ref,force_rerun:force,label:(force?'Forced rerun · ':'')+(modelVersion(assignment.ref)?.shortName||'Classifier application')});counts.results.push(result);if(result.reused){counts[result.reuse_reason]++;if(result.reuse_reason==='saved')reusedItems.push({image,ref:result.model_ref||assignment.ref,version:result.version})}else counts.queued++}}
-   finally{counts.summary=predictionSummary(counts);$('classifier-notice').textContent=counts.summary;$('prediction-notice-text').textContent=counts.summary;$('prediction-notice').hidden=false;$('prediction-force').hidden=!reusedItems.length;$('prediction-view').hidden=!reusedItems.some(x=>x.image.id===context().sid);await refresh()}
+   finally{predictionBatch={results:[...(append&&predictionBatch?.scope===batchScope?predictionBatch.results:[]),...counts.results],scope:batchScope};counts.summary=predictionProgress(predictionBatch.results,context().config.jobs);$('classifier-notice').textContent=counts.summary;$('prediction-notice-text').textContent=counts.summary;$('prediction-notice').hidden=false;$('prediction-force').hidden=!reusedItems.length;$('prediction-view').hidden=!reusedItems.some(x=>x.image.id===context().sid);await refresh()}
    return counts;
   }
   $('prediction-view').onclick=guard(async()=>{const result=reusedItems.find(x=>x.image.id===context().sid);if(result){await openImage(result.image.id,result.version);$('tab-output').click()}});
   $('prediction-dismiss').onclick=()=>{$('prediction-notice').hidden=true};
   $('prediction-force').onclick=()=>{const host=$('force-rerun-images');host.replaceChildren(...reusedItems.map(x=>node('li',x.image.name+' — '+modelName(x.ref))));$('force-rerun-error').textContent='';$('force-rerun-confirm').textContent='Force rerun '+reusedItems.length+' image'+(reusedItems.length===1?'':'s');$('force-rerun-dialog').showModal()};
-  $('force-rerun-confirm').onclick=async()=>{const items=reusedItems.slice();$('force-rerun-confirm').disabled=true;try{let queued=0;for(const item of items){const result=await predictImages([item.image],item.ref,true);queued+=result.queued}$('force-rerun-dialog').close();$('prediction-notice-text').textContent=queued+' forced rerun'+(queued===1?'':'s')+' queued';}catch(e){$('force-rerun-error').textContent=e.message}finally{$('force-rerun-confirm').disabled=false}};
+  $('force-rerun-confirm').onclick=async()=>{const items=reusedItems.slice();$('force-rerun-confirm').disabled=true;try{let append=false;for(const item of items){await predictImages([item.image],item.ref,true,append);append=true}$('force-rerun-dialog').close();render();}catch(e){$('force-rerun-error').textContent=e.message}finally{$('force-rerun-confirm').disabled=false}};
   function trainingCheck(list,label){
    const valid=list.filter(eligible),input=node('input');input.type='checkbox';input.setAttribute('aria-label','Train on '+label);input.disabled=!valid.length;
    input.checked=valid.length>0&&valid.every(i=>selected.has(i.id));input.indeterminate=valid.some(i=>selected.has(i.id))&&!input.checked;
@@ -166,7 +171,8 @@
    renderTree();renderTraining();
   }
   function render(force=false){
-   const c=context(),badgeInfo=c.image?trainingBadge(badgeState(c.image)):null,host=$('image-training-status'),badgeSignature=JSON.stringify(badgeInfo);
+   const c=context();if(predictionBatch){if(predictionBatch.scope!==JSON.stringify(c.path?.slice(0,2))){predictionBatch=null;$('prediction-notice').hidden=true}else{$('prediction-notice-text').textContent=predictionProgress(predictionBatch.results,c.config.jobs)}}
+   const badgeInfo=c.image?trainingBadge(badgeState(c.image)):null,host=$('image-training-status'),badgeSignature=JSON.stringify(badgeInfo);
    if(host.dataset.status!==badgeSignature){host.dataset.status=badgeSignature;host.replaceChildren(...(c.image?badges(c.image):[]))}
    if(c.image){const option=[...$('study').options].find(o=>o.value===c.sid);if(option){option.textContent=(badgeInfo?.prefix||'')+c.image.name+(c.image.field_label&&c.image.field_label!==c.image.name?' · '+c.image.field_label:'');option.title=badgeInfo?.text||''}} $('classifiers-open').disabled=!c.image;
    const assigned=c.image?assignedTo(c.image):null,status=c.config.image_status?.[c.sid];
@@ -207,7 +213,7 @@
      repeatedTraining={body,ref:job.model_ref};$('training-reuse-model').textContent=modelName(job.model_ref);$('training-reuse-error').textContent='';
      $('training-reuse-images').textContent=(body.training_images||[body.study]).map(id=>state().config.studies.find(i=>i.id===id)?.name||id).join(', ');
      $('training-reuse-dialog').showModal();
-    }else{$('prediction-notice-text').textContent='This training is already queued or running.';$('prediction-notice').hidden=false;$('prediction-force').hidden=$('prediction-view').hidden=true}
+    }else{predictionBatch={results:[job],scope:JSON.stringify(context().path?.slice(0,2))};$('prediction-notice-text').textContent=predictionProgress([job],context().config.jobs);$('prediction-notice').hidden=false;$('prediction-force').hidden=$('prediction-view').hidden=true}
     await refresh();return null;
    }
    return job;

@@ -2,6 +2,20 @@
 
 Last updated: 12 December 2026
 
+## Prepare, training review and stable Output — completed locally 12 December 2026
+
+Prepare places **Rebuild from groups…** beside its grouping settings. **Continue to Train →** appears at the top right and in the final table row, opposite **+ Add training row**, without the former footer explanation. Ready-to-train rows include their pooled stroke count. Train / Apply classifier actions use adjoining arrows.
+
+Training mask controls now sit below annotation controls, beside View immediately above the image. Space holds the original image in Train, including fullscreen, while Space-drag still pans. Text entry and dialogs are excluded. Fullscreen retains phase, cutoff, opacity and mask export controls; it fills the browser viewport so Escape closes a modal/popover before leaving fullscreen.
+
+Output retains viewers, zoom, mask settings and decoded images while scrolling and switching workflow stages within a study. Keyed updates replace only changed results; unchanged polling does not rebuild the DOM. Study changes release retained viewers. Cards reserve loading space, show self-applied results first, and each has fullscreen mask review with image/classifier/version context. Fullscreen preserves its place in the grid. Navigation preference is shared at the top, rather than repeated in each View & export popup. Plot controls filter by training set and phase (selected per image, one named phase, or all phases).
+
+One **Export…** popup scopes data and image exports by training set, phase and self-application, with explicit overlay opacity. CSV/JSON area data and one ZIP action each for TIFF masks, PNG masks and PNG overlays use individual phase cutoffs. Archives include readable classifier names/versions, model references/hashes, training membership, calibration, an area CSV and provenance manifest. Backend exports enforce study membership and independently exclude self-applied results when requested; invalid/duplicate selections fail without leaving registered partial downloads. Finished results can be exported while other jobs continue. Live application notices now track queued/running/completed/failed states, including batches spanning multiple training sets.
+
+Verification: 64 segmentation Python checks and seven JavaScript suites pass. New checks exercise offscreen/stage retention, unchanged polling, isolated result replacement, fullscreen grid placeholders, keyboard/popup priority, multi-image stroke counts, self-first ordering, live queue notices, export cutoffs/calibration/provenance and invalid archive cleanup. Isolated browser checks verify fullscreen overlays, held Space and release, class popup Escape priority, output view options, retained offscreen canvases, plot filters and a non-self TIFF ZIP download. Research data was not changed. Reload for UI changes; restart Workbench after Fiji work finishes to enable bulk image exports. No version bump or release.
+
+**Compare review remains pending:** the user requested a joint walkthrough to agree on functions and layout before further changes. This iteration does not redesign Compare.
+
 ## Rebuild preparation from groups — completed locally 12 December 2026
 
 **Create sets from groups… / Rebuild from groups…** replaces the earlier add-only suggestions action. It previews one training row per current group and explicitly applies the replacement. Previously selected training inputs remain selected within each new group, including pooled selections; groups without an existing input prefer an annotated image. The remaining group members become additional application targets. Manual overlaps and targets are replaced by the previewed grouping, while strokes, classifiers and saved results remain untouched. Training selections can be edited after rebuilding.

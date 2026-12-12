@@ -34,3 +34,10 @@ assert.equal(outputCards(cfg,workflow,images).length,2,'Basic always includes tr
 console.log('Output grid: exact latest models, separate classifier targets, frozen self membership and filtering passed.');
 assert.deepEqual(includedCards([{self_applied:true}],false),[],'All-self studies have an explicit empty filtered state');
 assert.equal(includedCards([{self_applied:null}],false).length,1,'Unknown provenance is retained and labelled, not called independent');
+
+assert.equal(outputGroups([{id:'ordinary',ref:r1,self_applied:false},{id:'self',ref:r1,self_applied:true}])[0].cards[0].id,'self','Self-results precede other targets regardless of plan order');
+const {predictionProgress}=require('../web/segmentation-models.js');
+const submissions=[{id:'job',state:'queued'},{reused:true,reuse_reason:'saved',state:'complete'}];
+assert.equal(predictionProgress(submissions,[]),'1 queued · 1 existing result reused');
+assert.equal(predictionProgress(submissions,[{id:'job',state:'complete'}]),'1 completed · 1 existing result reused');
+assert.equal(predictionProgress(submissions,[{id:'job',state:'failed'}]),'1 failed · 1 existing result reused');
