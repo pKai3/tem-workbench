@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image
 
 from .store import (Store, FEATURES, atomic_json, read_json, settings, signature,
-                    safe_file, annotations, digest)
+                    safe_file, annotations, digest, membership_key)
 from .classifiers import Classifiers, group_path
 from .workflows import Workflows
 from .archives import Archives, MAX_BYTES
@@ -82,7 +82,9 @@ class Segmentation:
         if not cfg['executable']:
             choices = [Path('/Applications/Fiji/fiji'), Path('/Applications/Fiji.app/Contents/MacOS/ImageJ-macosx'),
                        Path.home() / 'Applications/Fiji/fiji', Path.home() / 'Fiji/fiji', Path('/opt/Fiji/fiji'),
-                       Path.home() / 'Fiji.app' / 'ImageJ-win64.exe', Path('C:/Fiji.app/ImageJ-win64.exe')]
+                       Path.home() / 'Fiji' / 'fiji-windows-x64.exe', Path.home() / 'Fiji.app' / 'fiji-windows-x64.exe',
+                       Path.home() / 'Fiji.app' / 'ImageJ-win64.exe', Path.home() / 'Fiji' / 'ImageJ-win64.exe',
+                       Path('C:/Fiji/fiji-windows-x64.exe'), Path('C:/Fiji.app/ImageJ-win64.exe')]
             cfg['executable'] = next((str(p) for p in choices if p.is_file()), '')
         p = Path(cfg['executable'])
         candidates = [parent / folder for parent in [p.parent, *list(p.parents)[1:4]] for folder in ('plugins', 'jars')]
@@ -270,15 +272,17 @@ class Segmentation:
         if digest(target_path) != prepared['inspection']['sha256']:
             raise ValueError('The source changed after preparation. Review its crop again.')
         roi = body.get('roi') or [0, 0, prepared['inspection']['width'], prepared['inspection']['content_height']]
-        for image in self.store.list():
-            source = image['source']
-            if (source.get('path') == str(target_path) and source.get('roi') == roi
-                and source.get('preparation', {}).get('sha256') == prepared['inspection']['sha256']
-                and all(image.get(k, '') == body.get(k, '') for k in ('study_group', 'sample', 'condition'))):
-                if image.get('removed_from_study_at'):
-                    raise ValueError('This image was removed from the study. Restore it from Removed images.')
-                return {'image': image, 'existing': True}
-        return {'image': self.create(body), 'existing': False}
+        info = {**self.image_sources.get(body['file_id'], {}), **self.app.engine.file_rows.get(body['file_id'], {})}
+        candidate = {'study_group': body.get('study_group'), 'source': {**info, 'path': str(target_path),
+                     'roi': roi, 'preparation': {'sha256': prepared['inspection']['sha256']}}}
+        # Serialize check/create with all prepared imports; create uses the same reentrant locks.
+        with self.app.lock, self.store.lock:
+            matches = [image for image in self.store.list() if membership_key(image) == membership_key(candidate)]
+            active = next((image for image in matches if not image.get('removed_from_study_at')), None)
+            if active: return {'image': active, 'existing': True}
+            if matches:
+                raise ValueError('This image was removed from the study. Restore it from Removed images.')
+            return {'image': self.create(body), 'existing': False}
 
     def source_path(self, file_id):
         row = self.image_sources.get(file_id)

@@ -87,7 +87,7 @@
   $('seg-folder-study').addEventListener('input',()=>samplePicker.refresh());
   let mode='single',files=[],folders=[],selected=new Set(),review=[],busy=false,stopping=false;
   const currentMemberships=row=>memberships(row,context().images||[],context().project,$('seg-folder-study').value.trim()||context().study_group||'Ungrouped');
-  const alreadyAdded=row=>currentMemberships(row).some(i=>!i.removed);
+  const alreadyAdded=row=>currentMemberships(row).length>0;
   const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e};
   const guard=fn=>async()=>{try{$('seg-import-error').textContent='';await fn()}catch(e){$('seg-import-error').textContent=e.message;if(!dialog.open)fail(e)}};
   const options=(el,rows,value)=>{el.replaceChildren(...rows.map(([id,text])=>{const o=node('option',text);o.value=id;return o}));el.value=rows.some(r=>r[0]===value)?value:rows[0]?.[0]||''};
@@ -110,7 +110,7 @@
     if(mode!=='single')tile.setAttribute('aria-pressed',String(selected.has(row.id)));
     if(memberships.length){const badge=node('span',present?'In this study':'Removed from study');badge.className='seg-membership-badge';tile.append(badge);for(const i of memberships){const text=node('small',i.sample+' / '+i.condition+(i.removed?' · use Restore':''));text.className='seg-membership-detail';tile.append(text)}tile.title+='\n'+memberships.map(i=>i.study+' · '+i.sample+' · '+i.condition).join('\n')}
     else{const other=membershipsForOtherStudies(row);if(other.length)tile.append(node('small','In: '+[...new Set(other.map(i=>i.study))].join(', ')))}
-    tile.setAttribute('aria-disabled',String(busy||present));tile.disabled=busy;tile.onclick=guard(async()=>{if(present)return;if(mode==='single'){dialog.close();await onPick(row.id)}else{if(selected.has(row.id))selected.delete(row.id);else selected.add(row.id);invalidateReview();render()}});host.append(tile);
+    tile.setAttribute('aria-disabled',String(busy||memberships.length>0));tile.disabled=busy;tile.onclick=guard(async()=>{if(memberships.length)return;if(mode==='single'){dialog.close();await onPick(row.id)}else{if(selected.has(row.id))selected.delete(row.id);else selected.add(row.id);invalidateReview();render()}});host.append(tile);
    }
    if(!visible.length)host.append(node('p','No matching images. Check Project settings or reset the filters.'));
    controls();

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const {studyChoices,studyKey,basicWorkspace}=require('../web/segmentation.js');
+const {removedImageGroups,studyChoices,studyKey,basicWorkspace}=require('../web/segmentation.js');
 const source=fs.readFileSync('web/segmentation.js','utf8');
 const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return{promise,resolve,reject}};
@@ -10,7 +10,7 @@ function fixture(){
  const $=id=>fields[id]??=(node());
  const images=[['a','p','First','A'],['b','p','First','B'],['c','q','Second','C']].map(([id,project,study,sample])=>({id,name:id,source:{project_id:project},study_group:study,sample,condition:'6k',versions:[],width:32,height:32,calibration:{pixel_width:1,unit:'pixel'}}));
  const context=vm.createContext({console,structuredClone,clearTimeout,encodeURIComponent,Set,Map,
-  $,document:{createElement:()=>node()},studyChoices,studyKey,basicWorkspace,
+  $,document:{createElement:()=>node()},removedImageGroups,studyChoices,studyKey,basicWorkspace,
   imageProject:i=>i.source.project_id,groupName:i=>i.study_group,
   config:{sources:[{id:'p',name:'One'},{id:'q',name:'Two'}],studies:images,jobs:[],study_workflows:[{project:'p',name:'First',mode:'basic'},{project:'q',name:'Second',mode:'basic'}],removed_images:[]},
   sid:'a',pendingStudyId:null,loadGeneration:0,refreshGeneration:0,detail:null,draft:null,raw:null,dirty:false,saving:null,saveTimer:0,editGeneration:0,

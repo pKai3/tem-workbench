@@ -25,6 +25,33 @@ YOUR IMAGES
 Choose your image and results folders under Data Sources and Outputs in
 the workbench. You do not need to copy images into this application folder.
 
+SEGMENTATION: INSTALL FIJI SEPARATELY (WINDOWS)
+Fiji is needed to train/apply Weka classifiers. It is not included with
+TEM Workbench; importing images and viewing saved results do not need it.
+
+1. Download Fiji for Windows x86-64 (including Java) from:
+   https://imagej.net/software/fiji/downloads
+2. Right-click the downloaded ZIP and choose Extract All. Keep the whole
+   Fiji folder, including its jars, plugins and Java folders, together.
+3. Put it in your user folder, for example C:\Users\Alex\Fiji.
+   Use your own Windows username in place of Alex. Avoid Program Files.
+   Older downloads use the folder name Fiji.app, even on Windows. Keep
+   whichever folder name the download provides; no renaming is required.
+4. Open Fiji once using fiji-windows-x64.exe. Older downloads instead use
+   ImageJ-win64.exe. In File Explorer, View > Show > File name extensions
+   reveals the .exe suffix if Windows hides it.
+5. In TEM Workbench, open Segmentation > Fiji settings. Set Executable to
+   the FULL path to that file, not just its folder or the downloaded ZIP:
+   C:\Users\Alex\Fiji\fiji-windows-x64.exe
+   Older example: C:\Users\Alex\Fiji.app\ImageJ-win64.exe
+   Paste the path without surrounding quotation marks, then click Save.
+6. Workbench should report the Trainable Weka Segmentation plugin. If it
+   is missing, open Fiji > Help > Update, apply updates and restart Fiji.
+   Use Fiji, not the smaller plain ImageJ download.
+
+Fiji settings can use another installation location. SETUP.md has more
+information. Native Windows Fiji execution still needs hardware checking.
+
 UPDATES
 Use Check for updates in the TEM Workbench launcher.
 

@@ -8,6 +8,18 @@ Desktop setup requires standard 64-bit Python 3.14 (Mac ARM64/Intel or Windows x
 
 Mac Dock builds require macOS 13+ and Apple Command Line Tools: `xcode-select --install`. Launch from `~/Applications/TEM Workbench.app`. Windows creates Desktop and Start menu shortcuts. Both launchers manage only their own server/worker processes. Logs and startup failures remain visible in the launcher.
 
+## Fiji for segmentation on Windows
+
+Install Fiji separately if you want to train or apply Weka classifiers. Importing images and reviewing existing results work without it.
+
+1. Download **Windows x86-64 with Java** from the [official Fiji downloads](https://imagej.net/software/fiji/downloads), then right-click the ZIP and choose **Extract All**.
+2. Keep the complete extracted folder in a writable location such as `C:\Users\Alex\Fiji` (replace `Alex` with your Windows username). Fiji recommends a user folder because installations under `Program Files` can prevent its updater from writing files. Keep `jars`, `plugins` and the bundled Java files together.
+3. Start **fiji-windows-x64.exe** once. Older Fiji packages use the folder name **Fiji.app** and launcher **ImageJ-win64.exe**, including on Windows. Do not rename either to match an example. Enable **File Explorer → View → Show → File name extensions** if `.exe` is hidden.
+4. Open **Segmentation → Fiji settings** in Workbench. In **Executable**, enter the full launcher path, such as `C:\Users\Alex\Fiji\fiji-windows-x64.exe` or `C:\Users\Alex\Fiji.app\ImageJ-win64.exe`, without surrounding quotes. Click **Save**. Select the executable, not the folder, ZIP, shortcut or Java executable. Workbench detects these common user-folder locations automatically when no path has been configured; another location can be entered manually.
+5. Check that Workbench identifies **Trainable Weka Segmentation**. If it is missing, use Fiji's **Help → Update**, apply the updates and restart Fiji. The plain ImageJ download does not provide the same bundled plugins.
+
+The current launcher filename is also documented in the [Fiji project's Windows reports](https://github.com/fiji/fiji/issues/426). Native Windows Fiji execution remains unverified on hardware; automatic launcher discovery is covered by synthetic checks. If setup fails, retain the error shown under **Fiji jobs** for diagnosis.
+
 ## Environments and personal files
 
 Each installation has its own environment, selected by a code-folder hash:

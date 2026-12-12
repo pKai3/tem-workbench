@@ -514,11 +514,25 @@ class SegmentationTests(unittest.TestCase):
         draft['strokes']=[dict(id='kept',class_index=0,points=[[1,1],[3,3]])];service.store.save_draft(sid,draft)
         again=service.import_folder_image(body);self.assertTrue(again['existing']);self.assertEqual(again['image']['id'],sid)
         self.assertEqual(service.store.draft(sid)['strokes'][0]['id'],'kept')
+        renamed = {**body, 'sample':'B11', 'condition':'Corrected'}
+        self.assertEqual(service.import_folder_image(renamed)['image']['id'], sid)
         service.remove_image(sid)
-        with self.assertRaisesRegex(ValueError,'Restore it from Removed images'):service.import_folder_image(body)
+        with self.assertRaisesRegex(ValueError,'Restore it from Removed images'):service.import_folder_image(renamed)
         service.store.set_removed(sid,False)
         source.write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'source changed'):service.import_folder_image(body)
+
+    def test_restore_duplicate_guard_preserves_history_and_scope(self):
+        source={'path':str(self.root/'original.tif'),'roi':[0,0,16,16],'preparation':{'sha256':'original-hash'}}
+        first=self.store.create(self.root,'First',np.zeros((16,16),np.uint8),self.study['calibration'],source,['Beta','Alpha'])
+        second=self.store.create(self.root,'Second',np.zeros((16,16),np.uint8),self.study['calibration'],source,['Beta','Alpha'])
+        self.store.organize(second['id'],{'sample':'Renamed'})
+        self.store.set_removed(second['id'],True)
+        with self.assertRaisesRegex(ValueError,'already in the study'):self.store.set_removed(second['id'],False)
+        self.assertTrue(self.store.study(second['id'])['removed_from_study_at'])
+        self.store.organize(first['id'],{'study_group':'Other study'})
+        self.store.set_removed(second['id'],False)
+        self.assertNotIn('removed_from_study_at',self.store.study(second['id']))
 
     def test_version_rename_delete_restore_preserves_files_and_export_name(self):
         vid = self.checkpoint()
@@ -932,6 +946,17 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(first[1]['model_ref'],ref)
         self.assertEqual(again[1]['reuse_reason'],'active')
         self.assertEqual(len(service.jobs),1)
+
+    def test_windows_current_and_legacy_fiji_discovery(self):
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        for directory,launcher in [('Fiji','fiji-windows-x64.exe'),('Fiji.app','ImageJ-win64.exe')]:
+            executable=self.root/directory/launcher;executable.parent.mkdir(exist_ok=True);executable.touch()
+            plugins=executable.parent/'plugins';plugins.mkdir(exist_ok=True);(plugins/'Trainable_Segmentation-4.0.0.jar').touch()
+            original=Path.is_file
+            with patch.object(Path,'home',return_value=self.root),patch.object(Path,'is_file',lambda p:original(p) if self.root in p.parents else False):
+                cfg=service.configuration()
+                self.assertEqual(cfg['executable'],str(executable));self.assertFalse(cfg['setup_required'])
+            executable.unlink()
 
     def test_fiji_without_weka_reports_plugin_setup(self):
         executable=self.root/'Fiji'/'fiji';executable.parent.mkdir();executable.touch()

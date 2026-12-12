@@ -136,6 +136,17 @@ def validate_calibration(value):
     return result
 
 
+def membership_key(image):
+    """Editable labels/calibration do not make another copy of the same specimen."""
+    source = image.get('source', {})
+    path, roi = source.get('path'), source.get('roi')
+    checksum = source.get('preparation', {}).get('sha256') or source.get('specimen_sha256')
+    if not path or not roi or not checksum:
+        return image.get('id')  # Missing provenance must not collapse unrelated images.
+    return signature([source.get('project_id') or source.get('source_id') or '',
+                      image.get('study_group') or 'Ungrouped', str(Path(path).expanduser().resolve()), roi, checksum])
+
+
 class Store:
     def __init__(self, config_path):
         self.path = Path(config_path).with_name('.tem-segmentation.json')
@@ -165,7 +176,12 @@ class Store:
         with self.lock:
             image = self.study(study_id)
             if removed: image.setdefault('removed_from_study_at', time.time())
-            else: image.pop('removed_from_study_at', None)
+            else:
+                identity = membership_key(image)
+                if any(other['id'] != study_id and not other.get('removed_from_study_at')
+                       and membership_key(other) == identity for other in self.list()):
+                    raise ValueError('This image is already in the study. Its removed copies remain saved.')
+                image.pop('removed_from_study_at', None)
             atomic_json(self.folder(study_id) / 'study.json', image)
             return image
 
@@ -227,7 +243,9 @@ class Store:
     def list(self):
         out = []
         for sid in self.index['studies']:
-            try: out.append(self.study(sid))
+            try:
+                image = self.study(sid)
+                out.append({**image, 'membership_key': membership_key(image)})
             except OSError: pass
         return out
 

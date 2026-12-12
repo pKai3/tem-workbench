@@ -1,5 +1,6 @@
 .tem-paths.json
 .venv/
+.venv-unet/
 .venv.previous/
 __pycache__/
 *.pyc

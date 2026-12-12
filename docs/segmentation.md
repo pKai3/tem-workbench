@@ -1,6 +1,6 @@
 # Fiji / Weka segmentation
 
-The **Segmentation** workspace follows **Import → Prepare → Train → Output → Compare**. It controls a separately installed Fiji with Trainable Weka Segmentation; images and computation stay on the local computer. **Fiji settings** detects common installation locations and lets you select an executable. Saved results remain reviewable without Fiji.
+The **Segmentation** workspace follows **Import → Prepare → Train → Output → Compare**. It controls a separately installed Fiji with Trainable Weka Segmentation; images and computation stay on the local computer. **Fiji settings** detects common installation locations and lets you select an executable. Saved results remain reviewable without Fiji. See [Windows Fiji installation](../SETUP.md#fiji-for-segmentation-on-windows) for folder and launcher examples. The workspace opens in **Import**, including when switching projects or studies; enter Prepare to generate initial sets automatically.
 
 ## Projects and studies
 
@@ -70,14 +70,16 @@ Navigation preference is shared at the top. Trackpad uses scroll to pan and Shif
 
 The area plot can be filtered by training set and phase. Include or exclude self-applied results. **Export…** consolidates CSV/JSON area data and ZIP exports of TIFF masks, PNG masks or PNG overlays. Choose training sets, phase, self inclusion and overlay opacity. Exports retain calibration, cutoffs and exact model provenance even though version numbers are hidden in the UI.
 
+**Link phases…**, beside each image's Phase selector, combines selected phases into one mask. Choose Light Alpha and Dark Alpha, then Apply: each retains its own slider, and a pixel is selected if either threshold passes. The combined area counts overlaps once; probabilities are not summed. Selections and thresholds persist in this browser. **View & export → Mask TIFF/PNG** exports the combined mask; TIFF retains the phase names, both thresholds, union rule and calibration. The area table, curves and bulk ZIP exports continue to describe individual phases, labelled **Selected phases (separate)**. Choose a single Phase again to unlink.
+
 ## Compare
 
-Compare automatically loads 2–4 selected results. Image menus are grouped by training set, with concise image names within each group.
+Compare automatically loads 1–4 selected results. A single result allows mask review with one trained classifier. Image menus are grouped by training set, with concise image names within each group.
 
 - **Same image:** compare distinct classifiers on one image with linked pan and zoom. Changed from A and Hold A use corresponding pixels. Applying an unchanged classifier to the same pixels is not a new comparison candidate.
 - **Different images:** compare distinct images using the same or different classifiers. Pan independently. Optional **Link zoom** shares numeric zoom percentages while preserving separate pan positions; Fit fits each image separately. Linked zoom does not match physical magnification or register images.
 
-Choose a phase shared by the selected results. Every panel has a separate cutoff and area percentage. **Link cutoffs** is optional. All selected curves appear in the charts with matching panel colours; settings comparison shows frozen training settings and stroke counts.
+Choose a phase shared by the selected results, or **Link phases…** to review their union with independent sliders. Every panel has a separate cutoff and area percentage. **Link panel cutoffs** is optional; it links the same phase across panels, while linked phases retain separate thresholds. All selected curves appear in the charts with matching panel colours; settings comparison shows frozen training settings and stroke counts.
 
 **Export comparison HTML** embeds the selected probability maps, source previews, controls, charts and image exports for offline review. Link-zoom and cutoff preferences are retained. Per-panel mask TIFF/PNG and overlay PNG exports use that image's dimensions and calibration.
 
