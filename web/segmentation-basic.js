@@ -173,7 +173,7 @@
   function render(force=false){
    const c=context(),basic=c.workflow?.mode==='basic',nextScope=JSON.stringify(c.selection||[c.workflow?.project,c.workflow?.name]);if(scope!==nextScope){focusedRow='';scope=nextScope;signature='';guideSignature='';importSignature='';$('basic-training-notice').textContent='';$('basic-plan-notice').textContent=''}
    $('advanced-prepare-empty').hidden=basic||c.mode!=='prepare'||Boolean(c.sid);$('basic-plan').hidden=!basic||c.mode!=='prepare';$('basic-import-stage').hidden=c.mode!=='import';
-   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study · '+(basic?'grouped using Prepare settings.':'grouped by sample and condition.')+' Select a card to review its details.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;$('basic-import-grouping').hidden=!basic;setup.render();renderImported();
+   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study · '+(basic?'grouped using Prepare settings.':'grouped by sample and condition.')+' Select a card to review its details.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;setup.render();renderImported();
    $('basic-current-image').textContent=c.config.studies.find(i=>i.id===c.sid)?.name||'Choose an image in Prepare';
    const navigation=navigationImages(),index=navigation.indexOf(c.sid);$('basic-image-prev').disabled=index<=0;$('basic-image-next').disabled=index<0||index>=navigation.length-1;$('basic-image-details').disabled=!c.sid;
    renderGuide();if(!basic)return;
@@ -213,7 +213,6 @@
   for(const[id,step]of [['basic-image-prev',-1],['basic-image-next',1]])$(id).onclick=guard(async()=>{const ids=navigationImages(),i=ids.indexOf(context().sid),id=ids[i+step];if(id)await openImage(id)});
   $('basic-prepare-next').onclick=guard(()=>labelImage(rows().find(r=>r.training_images.length)));$('basic-apply-classifiers').onclick=guard(applyAll);
   $('basic-image-details').onclick=()=>$('field-details').click();$('basic-back-prepare').onclick=() =>setMode('prepare');$('basic-import-next').onclick=()=>setMode('prepare');
-  $('basic-import-grouping').onclick=()=>{setMode('prepare');$('seg-grouping').open=true;$('seg-group-sample').focus()};
   return{render,activeModel:()=>rowState(activeRow()||{},context().config).model,openSettings:async()=>{const row=activeRow();if(row?.training_images.length&&context().sid!==row.training_images[0])await label(row,row.training_images[0]);$('training-settings').showPopover()},enterTraining:async()=>{const row=activeRow()||rows().find(r=>r.training_images.length);if(row)await label(row);else setMode('prepare')},trainCurrent:()=>{const row=activeRow();if(!row||!row.training_images.includes(context().sid))throw new Error('Add this image to a training row first.');return trainAll()}};
  }};
 })();
