@@ -135,9 +135,12 @@ for name in ('requirements.txt', 'requirements-desktop.txt'):
         requirement = Requirement(line)
         if requirement.marker and not requirement.marker.evaluate():
             continue
-        actual = importlib.metadata.version(requirement.name)
+        try:
+            actual = importlib.metadata.version(requirement.name)
+        except importlib.metadata.PackageNotFoundError:
+            raise RuntimeError(f'Missing dependency: {requirement.name}. Choose Repair dependencies in the launcher, or rerun the app installer.') from None
         if actual not in requirement.specifier:
-            raise RuntimeError(f'{requirement.name} {actual} does not satisfy {requirement}; rerun the app installer.')
+            raise RuntimeError(f'{requirement.name} {actual} does not satisfy {requirement}. Choose Repair dependencies in the launcher, or rerun the app installer.')
 '''
 QUICK_CHECK = PREFLIGHT_CHECK + "\nprint('Dependencies OK. No data processed.', flush=True)\n"
 CHECK = PREFLIGHT_CHECK + r'''

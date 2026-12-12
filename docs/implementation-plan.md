@@ -2,6 +2,14 @@
 
 Last updated: 12 December 2026
 
+## Repair dependencies without a version change — approved 12 December 2026
+
+The older Windows installation failed startup with missing `xraylib` while still using an environment created during v1.0.2. Add **Repair dependencies…** to both desktop launchers and the shared update window, available after startup failure and when the installed version is current. The user explicitly approved publishing this repair through **Publish Workbench release** after all verification gates pass.
+
+Repair builds a fresh environment outside the application folder, installs the installed version's requirements, checks package consistency and full application imports, then uses the existing shutdown/activation/recovery transaction to switch environments and restart. It requires package-download access but does not require GitHub release lookup, Git or a newer release. Preparation failure leaves the current environment selected. Activation failure restores the old environment/launcher. Application code, version, release inventory and research data are never replacement targets. Changed requirements during preparation block activation; interrupted updates require recovery first. Startup errors identify missing/incompatible packages and point to repair or the installer.
+
+Local verification: focused updater/runtime/launcher regressions pass, including fresh same-version preparation, installation/validation failures, activation rollback, changed requirements and interrupted-update blocking. Four native Tk button flows pass: normal update, up-to-date repair, direct repair without release lookup, and repair after failed release lookup. The Mac launcher passes Swift type checking; the repair dialog was visually reviewed in an isolated preview. Full hosted Windows/macOS and analysis release gates remain required before publication.
+
 ## Simplified Segmentation release — approved 12 December 2026
 
 The user approved releasing the current mode through **Publish Workbench release**, superseding the earlier version/publication deferrals below. Keep the full synthetic and native desktop verification gates. Include the already implemented stale-environment updater repair; the workflow will assign the next patch version after verification.

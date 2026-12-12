@@ -551,6 +551,18 @@ class UpdateTests(UpdateFixture):
         updates.assert_no_servers(self.root)
 
     def test_dialog_installs_synthetic_release_through_real_button(self):
+        self.exercise_dialog('update')
+
+    def test_up_to_date_dialog_repairs_through_real_button(self):
+        self.exercise_dialog('repair')
+
+    def test_direct_repair_does_not_need_release_check(self):
+        self.exercise_dialog('direct-repair')
+
+    def test_failed_release_check_still_allows_repair(self):
+        self.exercise_dialog('offline-repair')
+
+    def exercise_dialog(self, mode):
         try:
             import tkinter as tk
             window = tk.Tk()
@@ -575,7 +587,7 @@ class UpdateTests(UpdateFixture):
         def click_ready():
             for child in children(window):
                 try:
-                    if child.cget('text') == 'Install update and restart' and not child.instate(['disabled']):
+                    if child.cget('text') == ('Install update and restart' if mode == 'update' else 'Repair dependencies…') and not child.instate(['disabled']):
                         clicked.append(True)
                         child.invoke()
                         return
@@ -587,23 +599,108 @@ class UpdateTests(UpdateFixture):
             window.destroy()
         window.after(25, click_ready)
         window.after(10000, expire)
-        result = {'current': '1.0.0', 'available': True, 'release': {'version': '1.1.0', 'notes': 'Synthetic update'}}
+        result = {'current': '1.0.0', 'available': mode == 'update', 'message': 'You are up to date.',
+                  'release': {'version': '1.1.0' if mode == 'update' else '1.0.0', 'notes': 'Synthetic update'}}
+        if mode != 'update':
+            self.plan.update(repair=True, stage=str(self.root), incoming=self.baseline)
+        failure = updates.UpdateError('GitHub unavailable') if mode == 'offline-repair' else None
         with patch.object(tk, 'Tk', return_value=window), \
              patch('tkinter.messagebox.askokcancel', return_value=True), \
              patch.object(update_workbench, 'update_directory', return_value=self.base / 'helpers'), \
-             patch.object(update_workbench, 'check_release', return_value=result), \
+             patch.object(update_workbench, 'check_release', return_value=result, side_effect=failure) as check, \
              patch.object(update_workbench, 'prepare_update', return_value=self.plan), \
+             patch.object(update_workbench, 'prepare_repair', return_value=self.plan), \
              patch.object(update_workbench, 'prepare_launcher'), \
              patch.object(update_workbench, 'wait_for_shutdown') as wait, \
              patch.object(update_workbench, 'assert_no_servers'), \
              patch.object(update_workbench, 'activate'), \
              patch.object(update_workbench, 'restart') as restart:
-            update_workbench.show_dialog(session)
+            update_workbench.show_dialog(session, repair=mode == 'direct-repair')
         self.assertTrue(clicked)
         self.assertFalse(timeout, 'The update window did not finish its button workflow.')
         wait.assert_called_once_with(session)
         restart.assert_called_once()
-        self.assertEqual(updates.installed_version(self.root), '1.1.0')
+        self.assertEqual(updates.installed_version(self.root), '1.1.0' if mode == 'update' else '1.0.0')
+        if mode == 'direct-repair':
+            check.assert_not_called()
+
+
+class DependencyRepairTests(UpdateFixture):
+    def prepare(self, **kwargs):
+        with patch.object(updates, 'update_directory', return_value=self.base / 'repairs'), \
+             patch.object(updates, 'run_logged', **kwargs) as run, \
+             patch.object(updates, 'fetch_json', side_effect=AssertionError('No release download')), \
+             patch.object(updates, 'git', side_effect=AssertionError('No Git needed')):
+            plan = updates.prepare_repair(self.root, self.folder)
+        return plan, run
+
+    def test_same_version_repairs_into_fresh_environment_without_code_changes(self):
+        self.folder.mkdir()
+        sentinel = self.folder / 'old-environment'
+        sentinel.write_bytes(b'keep unchanged')
+        updates.write_json(self.root / updates.POINTER, {'schema_version': 1, 'environment': str(self.folder)})
+        (self.root / 'app.py').write_bytes(b'local code edits retained')
+        (self.root / '.tem-segmentation.json').write_bytes(b'research study')
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        plan, run = self.prepare()
+        self.assertNotEqual(plan['environment'], str(self.folder))
+        self.assertEqual(len(run.call_args_list), 4)
+        self.assertEqual(run.call_args_list[0].args[0][1:3], ['-m', 'venv'])
+        self.assertIn('pip', run.call_args_list[1].args[0])
+        self.assertEqual(run.call_args_list[-1].args[0][1:3], ['-c', environment.CHECK])
+        self.assertEqual(json.loads((self.root / updates.POINTER).read_bytes())['environment'], str(self.folder))
+        updates.apply_update(plan)
+        self.assertEqual(environment.environment_folder(self.root, environ={}), Path(plan['environment']))
+        self.assertEqual(plan['state'], 'complete')
+        self.assertEqual(set(plan['backup']), {updates.POINTER})
+        for name, raw in before.items():
+            if str(name) != updates.POINTER:
+                self.assertEqual((self.root / name).read_bytes(), raw)
+        self.assertEqual(sentinel.read_bytes(), b'keep unchanged')
+        updates.rollback_update(plan)
+        self.assertEqual((self.root / updates.POINTER).read_bytes(), before[Path(updates.POINTER)])
+        self.assertFalse((self.root / updates.LOCK).exists())
+
+    def test_failed_install_or_validation_never_switches_environment(self):
+        for step in range(4):
+            with self.subTest(step=step):
+                with self.assertRaisesRegex(updates.UpdateError, 'synthetic failure'):
+                    self.prepare(side_effect=[None] * step + [updates.UpdateError('synthetic failure')])
+                self.assertFalse((self.root / updates.POINTER).exists())
+                self.assertFalse((self.root / updates.LOCK).exists())
+                self.assertEqual(updates.installed_version(self.root), '1.0.0')
+
+    def test_requirement_change_before_activation_rejects_repair(self):
+        plan, _ = self.prepare()
+        (self.root / 'requirements.txt').write_text('different>=2')
+        with self.assertRaisesRegex(updates.UpdateError, 'Local code has changed'):
+            updates.apply_update(plan)
+        self.assertFalse((self.root / updates.POINTER).exists())
+
+    def test_activation_failure_restores_previous_pointer(self):
+        updates.write_json(self.root / updates.POINTER, {'schema_version': 1, 'environment': str(self.folder)})
+        plan, _ = self.prepare()
+        restored = []
+        with self.assertRaisesRegex(RuntimeError, 'launcher failed'):
+            updates.apply_update(plan, activate=lambda p: (_ for _ in ()).throw(RuntimeError('launcher failed')),
+                                 restore_launcher=lambda p: restored.append(p['previous_environment']))
+        self.assertEqual(restored, [str(self.folder)])
+        self.assertEqual(environment.environment_folder(self.root, environ={}), self.folder)
+        self.assertEqual(plan['state'], 'rolled-back')
+
+    def test_interrupted_update_blocks_repair(self):
+        (self.root / updates.LOCK).write_text('{}')
+        with self.assertRaisesRegex(updates.UpdateError, 'recovery'):
+            self.prepare()
+
+    def test_launcher_can_open_repair_without_analysis_packages(self):
+        from unittest.mock import Mock
+        with patch.object(update_bridge, 'update_directory', return_value=self.base / 'sessions'):
+            bridge = update_bridge.UpdateBridge(self.root, self.folder)
+        with patch.object(update_bridge.subprocess, 'Popen', return_value=Mock()) as spawn:
+            bridge.open(repair=True)
+        self.assertIn('--repair', spawn.call_args.args[0])
+        self.assertIn('--session', spawn.call_args.args[0])
 
 
 class GitDiscoveryTests(unittest.TestCase):

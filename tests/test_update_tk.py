@@ -37,6 +37,7 @@ class UpdateTkTests(unittest.TestCase):
             return original_import(name, *args, **kwargs)
         for kwargs, expected in [
             ({'session_path': '/tmp/session.json'}, ['dialog', '--session', '/tmp/session.json']),
+            ({'session_path': '/tmp/session.json', 'repair': True}, ['dialog', '--session', '/tmp/session.json', '--repair']),
             ({'transaction_path': '/tmp/transaction.json'}, ['recover', '--transaction', '/tmp/transaction.json']),
         ]:
             with self.subTest(kwargs=kwargs), \

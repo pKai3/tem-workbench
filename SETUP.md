@@ -36,7 +36,9 @@ Choose **Check for updates** in the desktop launcher. Download and validation oc
 
 An interrupted transaction leaves `.tem-update.lock` to block normal startup. Open Check for updates and use recovery to restore the previous code/environment. Transaction files and logs live under `~/Library/Application Support/TEM Workbench/updates` (Mac) or `%LOCALAPPDATA%/TEMWorkbench/updates` (Windows). Do not delete an active update lock or its backup as a workaround.
 
-If dependencies are missing, stop the app and rerun its installer. An incomplete environment is reported without overwriting it; move that environment aside, then rerun setup. Old environments and transaction backups are retained; remove them only once their version is no longer needed for recovery.
+If dependencies are missing or incompatible, choose **Repair dependencies…** in the desktop launcher or update window. This works even when the analysis server cannot start or the app is up to date. It downloads a fresh Python environment for the installed code, validates it, then restarts Workbench with that environment. Code, studies, images and settings are kept. The previous environment stays selected if preparation fails; activation failures restore it. Package downloads require internet access, but repair does not need a GitHub release check or Git.
+
+If the launcher itself cannot open, stop the app and rerun its installer. An incomplete environment is reported without overwriting it; move that environment aside, then rerun setup. Old environments and transaction backups are retained; remove them only once their version is no longer needed for recovery.
 
 Moving the application changes its installation identity. Rerun the installer; it preserves old environments. The first migration from the previous launcher also requires running the installer once.
 
