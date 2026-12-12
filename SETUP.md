@@ -20,6 +20,21 @@ Install Fiji separately if you want to train or apply Weka classifiers. Importin
 
 The current launcher filename is also documented in the [Fiji project's Windows reports](https://github.com/fiji/fiji/issues/426). Native Windows Fiji execution remains unverified on hardware; automatic launcher discovery is covered by synthetic checks. If setup fails, retain the error shown under **Fiji jobs** for diagnosis.
 
+## Footer OCR on Windows
+
+Figures and Segmentation use Tesseract 5 with English language data to read printed microscope footers. Download the 64-bit Windows installer listed by the [Tesseract project](https://github.com/tesseract-ocr/tessdoc/blob/main/Installation.md#windows), and keep the English data selected. The default installation usually puts the executable at `C:\Program Files\Tesseract-OCR\tesseract.exe`.
+
+Workbench searches its `PATH`, then `Tesseract-OCR` under Program Files and Program Files (x86), and `%LOCALAPPDATA%\Programs\Tesseract-OCR` for a user installation. For a custom location, add the folder containing `tesseract.exe` to your Windows user `Path`. Fully quit and reopen the Workbench launcher after editing `Path`, once running jobs finish.
+
+To verify the standard installation from PowerShell, run the commands below. For a user or custom installation, substitute its full path. Expect a version and `eng` in the language list. If `eng` is missing, reinstall the English data and check that any `TESSDATA_PREFIX` override points to the folder containing `eng.traineddata`.
+
+~~~powershell
+& "$env:ProgramFiles\Tesseract-OCR\tesseract.exe" --version
+& "$env:ProgramFiles\Tesseract-OCR\tesseract.exe" --list-langs
+~~~
+
+For an already imported image, open **Image details → Re-detect footer** to check the recognized text. Compare the printed length and unit with the footer preview before choosing or saving calibration.
+
 ## Environments and personal files
 
 Each installation has its own environment, selected by a code-folder hash:

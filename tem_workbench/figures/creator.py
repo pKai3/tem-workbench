@@ -27,7 +27,7 @@ from tem_workbench.storage.preview_files import sidecar_path
 from tem_workbench.figures import dm4_source, instrument_metadata
 
 EXTENSIONS = {'.dm4', '.tif', '.tiff', '.png', '.jpg', '.jpeg'}
-INSPECTION_VERSION = 12
+INSPECTION_VERSION = 13
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
 MAX_PREVIEW_PIXELS = 16_000_000
@@ -255,28 +255,51 @@ def _tesseract_path():
     found = shutil.which('tesseract')
     if found:
         return found
+    if sys.platform == 'win32':
+        locations = [('ProgramFiles', 'Tesseract-OCR'), ('ProgramFiles(x86)', 'Tesseract-OCR'),
+                     ('LOCALAPPDATA', 'Programs/Tesseract-OCR')]
+        for variable, directory in locations:
+            if root := os.environ.get(variable):
+                location = Path(root) / directory / 'tesseract.exe'
+                if location.is_absolute() and location.is_file():
+                    return str(location)
+        return None
     for location in ('/opt/homebrew/bin/tesseract', '/usr/local/bin/tesseract'):
         if Path(location).is_file():
             return location
     return None
 
 
-def _ocr_image(image, *, psm=6, whitelist=None):
-    executable = _tesseract_path()
+class _FooterOCRError(RuntimeError):
+    def __init__(self, message, *, status='failed'):
+        super().__init__(message)
+        self.status = status
+
+
+def _ocr_image(image, *, psm=6):
+    try:
+        executable = _tesseract_path()
+    except OSError as error:
+        raise _FooterOCRError(f'Could not locate Tesseract. {error}') from error
     if not executable:
-        return ''
+        raise _FooterOCRError('Tesseract was not found. Install it with English language data. See SETUP.md.',
+                              status='missing')
     stream = BytesIO()
     image.convert('RGB').save(stream, format='PNG')
-    command = [executable, 'stdin', 'stdout', '--psm', str(psm)]
-    if whitelist:
-        command.extend(['-c', 'tessedit_char_whitelist=' + whitelist])
+    command = [executable, 'stdin', 'stdout', '-l', 'eng', '--psm', str(psm)]
     try:
         result = subprocess.run(command, input=stream.getvalue(), capture_output=True,
                                 env={**os.environ, 'OMP_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1'},
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                 timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return ''
-    return result.stdout.decode('utf-8', errors='replace').strip() if result.returncode == 0 else ''
+    except OSError as error:
+        raise _FooterOCRError(f'Could not start Tesseract. {error}') from error
+    except subprocess.TimeoutExpired as error:
+        raise _FooterOCRError('Tesseract timed out after 5 seconds.') from error
+    if result.returncode:
+        detail = result.stderr.decode('utf-8', errors='replace').strip()[:1000]
+        raise _FooterOCRError(f'Tesseract exited with status {result.returncode}.' + (f' {detail}' if detail else ''))
+    return result.stdout.decode('utf-8', errors='replace').strip()
 
 
 def _scale_lines(text):
@@ -290,20 +313,23 @@ def _scale_lines(text):
     return result
 
 
-def _read_scale_region(region, *, psm=7, require_candidate=False):
+def _read_scale_region(region, *, psm=7, require_candidate=False, read=None):
     """Require agreement across natural OCR readings of an isolated label.
 
     A character whitelist can force a micro symbol into a valid but incorrect
     mm unit. Read with the full alphabet at three sizes instead; a disputed
     unit without two agreeing readings remains uncalibrated.
     """
+    read = read or _ocr_image
     region = region.convert('L')
     if np.median(np.asarray(region)) < 128:
         region = ImageOps.invert(region)
     votes, readings = {}, []
-    for factor in (4, 6, 8):
+    # Include two larger readings. At 4× and 6×, the same small µ glyph can
+    # be misread as m twice by the Windows build of Tesseract.
+    for factor in (4, 8, 10):
         focused = region.resize((region.width * factor, region.height * factor), Image.Resampling.BICUBIC)
-        text = _ocr_image(focused, psm=psm)
+        text = read(focused, psm=psm)
         readings.append(text)
         candidates = _scale_lines(text)
         scale_like = any(re.fullmatch(r'\d+(?:\.\d+)?\s*[a-zµμ]{1,3}', line.strip(), re.I)
@@ -321,9 +347,10 @@ def _read_scale_region(region, *, psm=7, require_candidate=False):
     return None, ' | '.join(dict.fromkeys(text for text in readings if text))
 
 
-def _footer_ocr(image, footer, bar):
-    if footer >= image.height or not _tesseract_path():
+def _footer_ocr(image, footer, bar, *, read=None):
+    if footer >= image.height:
         return '', None, ''
+    read = read or _ocr_image
     band = image.crop((0, footer, image.width, image.height)).convert('RGB')
     background = int(np.median(np.asarray(band.convert('L'))))
     if bar:
@@ -335,8 +362,8 @@ def _footer_ocr(image, footer, bar):
         band = ImageOps.invert(band)
     factor = 4 if band.height < 60 else 2
     enlarged = band.resize((band.width * factor, band.height * factor))
-    line_text = _ocr_image(enlarged, psm=6)
-    sparse_text = _ocr_image(enlarged, psm=11)
+    line_text = read(enlarged, psm=6)
+    sparse_text = read(enlarged, psm=11)
     def score(candidate):
         return sum(bool(re.search(pattern, candidate, re.I)) for pattern in (
             r'[x×]\s*\d[\d,. ]*(?:k|M)?', r'(?<![\w.])\d+(?:\.\d+)?\s*k(?:V\b|¥)',
@@ -365,7 +392,7 @@ def _footer_ocr(image, footer, bar):
         region = band.crop((left, top, right, bottom))
         if np.asarray(region.convert('L')).std() < 2:
             continue
-        scale, label = _read_scale_region(region, psm=6, require_candidate=True)
+        scale, label = _read_scale_region(region, psm=6, require_candidate=True, read=read)
         if scale is not None:
             return text, scale, label
 
@@ -396,7 +423,7 @@ def _footer_ocr(image, footer, bar):
     y0 = max(footer, min(g[2] for g in group) - 10)
     y1 = min(image.height, max(g[3] for g in group) + 10)
     focused = image.crop((x0, y0, x1, y1))
-    scale_nm, scale_text = _read_scale_region(focused)
+    scale_nm, scale_text = _read_scale_region(focused, read=read)
     if scale_nm is None:
         # A single whole-footer reading must not override a disputed unit in
         # the isolated label. Missing OCR can still use an unopposed label.
@@ -478,9 +505,10 @@ def inspect_image(path, *, dm_reader=None):
                     footer_detected=False, content_height_source='DM4 image dimensions',
                     bar=None, bar_px=None, scale_nm=None, scale_source=None, sidecar_bar_px=None,
                     analysis=None, metadata_sidecar=None, footer_ocr_text='', footer_ocr_raw_text='',
-                    scale_ocr_text='', ocr_available=False, inspection_version=INSPECTION_VERSION,
+                    scale_ocr_text='', ocr_available=False, ocr_status='not_applicable', ocr_error=None,
+                    inspection_version=INSPECTION_VERSION,
                     scale_mode='metadata' if recorded['pixel_size_nm'] else 'keep')
-    with Image.open(source) as raw:
+    with source.open('rb') as source_file, Image.open(source_file) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
         image = ImageOps.exif_transpose(raw)
@@ -495,8 +523,27 @@ def inspect_image(path, *, dm_reader=None):
         if raw.getexif().get(274, 1) != 1:
             recorded = {'metadata': recorded['metadata']}
         footer, bar = _footer_and_bar(image, recorded.get('content_height'))
-        footer_raw_text, scale_nm, scale_text = _footer_ocr(image, footer, bar)
+        ocr_error = None
+        ocr_status = 'not_applicable'
+
+        def read(region, *, psm):
+            nonlocal ocr_error, ocr_status
+            if ocr_error is None:
+                try:
+                    return _ocr_image(region, psm=psm)
+                except _FooterOCRError as error:
+                    ocr_error = str(error)
+                    ocr_status = error.status
+            return ''
+
+        footer_raw_text, scale_nm, scale_text = _footer_ocr(image, footer, bar, read=read)
+        if ocr_error:
+            scale_nm = None  # A failed OCR pass leaves the scale evidence incomplete.
+        elif footer < height:
+            ocr_status = 'read' if footer_raw_text or scale_nm is not None else 'no_text'
         footer_text = _correct_footer_scale(footer_raw_text, scale_nm)
+        if not footer_text and scale_nm is not None:
+            footer_text = 'Scale label: ' + _scale_label(scale_nm)
         scale_source = 'Footer OCR; verify against original' if scale_nm else None
         sidecar_bar_px = None
         metadata_sidecar = None
@@ -529,7 +576,9 @@ def inspect_image(path, *, dm_reader=None):
                     metadata={**_acquisition_metadata(source, sidecar_text, description, footer_raw_text), **recorded['metadata']},
                     metadata_sidecar=metadata_sidecar,
                     footer_ocr_text=footer_text, footer_ocr_raw_text=footer_raw_text,
-                    scale_ocr_text=scale_text, ocr_available=bool(_tesseract_path()), inspection_version=INSPECTION_VERSION,
+                    scale_ocr_text=scale_text, ocr_available=ocr_status not in ('missing', 'not_applicable'),
+                    ocr_status=ocr_status, ocr_error=ocr_error,
+                    inspection_version=INSPECTION_VERSION,
                     scale_mode='metadata' if recorded.get('pixel_size_nm') else 'replace' if footer < height and bar else 'keep')
 
 

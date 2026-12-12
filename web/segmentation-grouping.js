@@ -118,11 +118,13 @@
    renderReview();$('seg-group-values-error').textContent=count?count+' sample names suggested. Review and save the changes.':'No new sample suggestions. Custom names and current edits are kept.';
   };
   $('seg-group-read-footer').onclick=async()=>{
-   if(reviewBusy)return;reviewBusy=true;$('seg-group-read-footer').disabled=$('seg-group-values-save').disabled=true;let read=0;
+   if(reviewBusy)return;reviewBusy=true;$('seg-group-read-footer').disabled=$('seg-group-values-save').disabled=true;
+   const status=$('seg-group-values-error');status.textContent='Reading footer metadata…';let read=0,failed=0,firstError='';
    try{for(const row of review.rows){if(!row.image.source?.path)continue;const info=await projectApi('figures/inspect',{path:row.image.source.path});if(row.image.source.preparation?.sha256&&row.image.source.preparation.sha256!==info.sha256)throw new Error(row.image.name+': source changed; add it as a new image.');
+    if(info.ocr_error){failed++;firstError||=WorkbenchImageMetadata.ocrNotice(info);continue}
     const previous=row.image.metadata_review||{},manual=Object.fromEntries(Object.entries(previous.metadata||{}).filter(([,v])=>v?.source==='Manual'));
-    row.image.metadata_review={...previous,metadata:{...info.metadata,...manual},footer_ocr_text:info.footer_ocr_text,footer_ocr_raw_text:info.footer_ocr_raw_text};row.read=true;row.values=imageValues(row.image,extractors);for(const [k,v]of Object.entries(row.edits))row.values[k]={...row.values[k],value:v,source:'Manual'};read++;
-   }$('seg-group-values-error').textContent=read+' images read. Review the values and save.'}catch(e){$('seg-group-values-error').textContent=e.message}finally{reviewBusy=false;$('seg-group-read-footer').disabled=$('seg-group-values-save').disabled=false;renderReview()}
+    row.image.metadata_review={...previous,metadata:{...info.metadata,...manual},footer_ocr_text:info.footer_ocr_text,footer_ocr_raw_text:info.footer_ocr_raw_text,scale_ocr_text:info.scale_ocr_text,ocr_available:info.ocr_available,ocr_status:info.ocr_status,ocr_error:info.ocr_error,inspection_version:info.inspection_version};row.read=true;row.values=imageValues(row.image,extractors);for(const [k,v]of Object.entries(row.edits))row.values[k]={...row.values[k],value:v,source:'Manual'};read++;
+   }status.textContent=failed?read+' images read. '+failed+' OCR errors. '+firstError:read+' images read. Review the values and save.'}catch(e){status.textContent=e.message}finally{reviewBusy=false;$('seg-group-read-footer').disabled=$('seg-group-values-save').disabled=false;renderReview()}
   };
   $('seg-group-values-save').onclick=async()=>{
    if(reviewBusy)return;reviewBusy=true;$('seg-group-values-save').disabled=true;

@@ -712,6 +712,7 @@
    detect.title=native?'Reread the original DM4 metadata. Keep manual edits.':'Reread this image’s footer, printed bar and OCR. Keep manual metadata and crop edits.';
    detect.onclick=async()=>{try{status(native?'Reading DM4 metadata…':'Checking image footer…');const info=await api('figures/inspect',{path:slot.path});
     if(info.sha256!==slot.sha256)throw new Error('The source image changed. Replace this panel to use the new file.');
+    if(info.ocr_error)throw new Error(WorkbenchImageMetadata.ocrNotice(info));
     if(slot.detected_content_height!=null&&slot.content_height===slot.detected_content_height)
      slot.content_height=info.content_height;
     slot.detected_content_height=info.content_height;slot.footer_detected=info.footer_detected;
@@ -725,7 +726,7 @@
     const manual=Object.fromEntries(Object.entries(slot.metadata||{}).filter(([,entry])=>entry?.source==='Manual'));
     slot.metadata={...info.metadata,...manual};slot.metadata_sidecar=info.metadata_sidecar;slot.footer_ocr_text=info.footer_ocr_text;
     slot.footer_ocr_raw_text=info.footer_ocr_raw_text;slot.scale_ocr_text=info.scale_ocr_text;
-    slot.ocr_available=info.ocr_available;slot.inspection_version=info.inspection_version;
+    slot.ocr_available=info.ocr_available;slot.ocr_status=info.ocr_status;slot.ocr_error=info.ocr_error;slot.inspection_version=info.inspection_version;
     changed(true);
     status(native?'DM4 metadata refreshed.':info.footer_detected?`Footer found at row ${info.content_height}.`:'No footer found. Set the crop row manually if needed.');
    }catch(error){status(error.message,true)}};
@@ -980,14 +981,16 @@
    let refreshed=false;
    for(const slot of recipe.slots){
     const record=slot.path&&indexRecords[slot.path];
-    if(!record||record.sha256!==slot.sha256)continue;
+    if(!record||record.sha256!==slot.sha256||record.ocr_error)continue;
     const manual=Object.fromEntries(Object.entries(slot.metadata||{}).filter(([,entry])=>entry?.source==='Manual'));
     const metadata={...record.metadata,...manual};
     if(slot.footer_ocr_text===record.footer_ocr_text&&slot.footer_ocr_raw_text===record.footer_ocr_raw_text&&
+       slot.ocr_status===record.ocr_status&&slot.ocr_error===record.ocr_error&&
        JSON.stringify(slot.metadata)===JSON.stringify(metadata))continue;
     slot.metadata=metadata;slot.metadata_sidecar=record.metadata_sidecar;
     slot.footer_ocr_text=record.footer_ocr_text;slot.footer_ocr_raw_text=record.footer_ocr_raw_text;
-    slot.scale_ocr_text=record.scale_ocr_text;refreshed=true;
+    slot.scale_ocr_text=record.scale_ocr_text;slot.ocr_available=record.ocr_available;
+    slot.ocr_status=record.ocr_status;slot.ocr_error=record.ocr_error;refreshed=true;
    }
    if(refreshed)changed(true,false);
   }
@@ -1157,11 +1160,12 @@
     const info=await api('figures/inspect',{path:slot.path});
     if(recipe!==current)return;
     if(!current.slots.includes(slot)||Number(slot.inspection_version||0)>=10)continue;
-    if(info.sha256!==slot.sha256)continue;
+    if(info.sha256!==slot.sha256||info.ocr_error)continue;
     const manual=Object.fromEntries(Object.entries(slot.metadata||{}).filter(([,entry])=>entry?.source==='Manual'));
     slot.metadata={...info.metadata,...manual};slot.metadata_sidecar=info.metadata_sidecar;
     slot.footer_ocr_text=info.footer_ocr_text;slot.footer_ocr_raw_text=info.footer_ocr_raw_text;
     slot.scale_ocr_text=info.scale_ocr_text;slot.ocr_available=info.ocr_available;
+    slot.ocr_status=info.ocr_status;slot.ocr_error=info.ocr_error;
     if(!slot.footer_detected&&slot.content_height===slot.height&&info.footer_detected){
      slot.content_height=info.content_height;slot.footer_detected=true;
      if(slot.bar_px==null||slot.bar_px===slot.bar?.w)slot.bar_px=info.bar_px;

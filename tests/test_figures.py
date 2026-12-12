@@ -3,6 +3,7 @@ from pathlib import Path
 from io import BytesIO
 import base64
 import json
+import subprocess
 import tempfile
 import unittest
 import sys
@@ -317,6 +318,71 @@ class FiguresTests(unittest.TestCase):
             _, scale, _ = creator._footer_ocr(image, 260, {'x': 210, 'y': 266, 'w': 40, 'h': 8})
         self.assertIsNone(scale)
 
+    def test_windows_finds_tesseract_outside_workbench_path(self):
+        for variable, directory in [('ProgramFiles', 'Tesseract-OCR'),
+                                    ('ProgramFiles(x86)', 'Tesseract-OCR'),
+                                    ('LOCALAPPDATA', 'Programs/Tesseract-OCR')]:
+            with self.subTest(variable=variable):
+                executable = self.root / variable / directory / 'tesseract.exe'
+                executable.parent.mkdir(parents=True)
+                executable.touch()
+                with patch.object(creator.sys, 'platform', 'win32'), \
+                     patch.dict(creator.os.environ, {variable: str(self.root / variable)}, clear=True), \
+                     patch.object(creator.shutil, 'which', return_value=None) as which:
+                    self.assertEqual(creator._tesseract_path(), str(executable))
+                    which.return_value = 'custom-tesseract'
+                    self.assertEqual(creator._tesseract_path(), 'custom-tesseract')
+
+    def test_inspection_distinguishes_missing_failed_and_empty_ocr(self):
+        with patch.object(creator, '_tesseract_path', return_value=None), \
+             patch.object(creator.subprocess, 'run') as run:
+            inspection = creator.inspect_image(self.path)
+            run.assert_not_called()
+        self.assertEqual(inspection['ocr_status'], 'missing')
+        self.assertIn('Tesseract was not found', inspection['ocr_error'])
+        self.assertFalse(inspection['ocr_available'])
+        self.assertEqual(inspection['bar_px'], 40)
+
+        with patch.object(creator, '_tesseract_path', side_effect=PermissionError('access denied')):
+            inaccessible = creator.inspect_image(self.path)
+        self.assertEqual(inaccessible['ocr_status'], 'failed')
+        self.assertIn('Could not locate Tesseract', inaccessible['ocr_error'])
+
+        for error, message in [(OSError('launch error'), 'launch error'),
+                               (subprocess.TimeoutExpired('tesseract', 5), 'timed out'),
+                               (subprocess.CompletedProcess([], 1, b'', b'Could not load eng.traineddata'),
+                                'status 1. Could not load eng.traineddata')]:
+            with self.subTest(error=error), patch.object(creator, '_tesseract_path', return_value='tesseract'), \
+                 patch.object(creator.subprocess, 'run') as run:
+                if isinstance(error, Exception):
+                    run.side_effect = error
+                else:
+                    run.return_value = error
+                inspection = creator.inspect_image(self.path)
+                run.assert_called_once()
+            self.assertEqual(inspection['ocr_status'], 'failed')
+            self.assertIn(message, inspection['ocr_error'])
+            self.assertEqual(inspection['footer_ocr_text'], '')
+            self.assertEqual(inspection['bar_px'], 40)
+
+        with patch.object(creator, '_tesseract_path', return_value='tesseract'), \
+             patch.object(creator.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], 0, b'  \n', b'estimated resolution')) as run:
+            inspection = creator.inspect_image(self.path)
+        self.assertEqual(inspection['ocr_status'], 'no_text')
+        self.assertIsNone(inspection['ocr_error'])
+        self.assertEqual(run.call_args.args[0][3:5], ['-l', 'eng'])
+
+    def test_failed_second_pass_retains_first_pass_text_but_does_not_suggest_scale(self):
+        with patch.object(creator, '_ocr_image',
+                          side_effect=['10um\nx2,500 20.0kV', creator._FooterOCRError('Timed out.')]) as ocr:
+            inspection = creator.inspect_image(self.path)
+        self.assertEqual(ocr.call_count, 2)
+        self.assertEqual(inspection['ocr_status'], 'failed')
+        self.assertIn('x2,500 20.0kV', inspection['footer_ocr_text'])
+        self.assertEqual(inspection['metadata']['voltage_kv']['value'], 20)
+        self.assertIsNone(inspection['scale_nm'])
+
     def test_sparse_footer_ocr_keeps_the_scale_label_and_other_text(self):
         def sparse(image, *, psm=6, whitelist=None):
             return '1um\nWD 9.4mm\nDetector BSE' if psm == 11 else ''
@@ -353,7 +419,7 @@ class FiguresTests(unittest.TestCase):
         with patch.object(creator, '_ocr_image', side_effect=['10mm', '10um', '10µm']) as ocr:
             self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
         self.assertEqual([call.args[0].size for call in ocr.call_args_list],
-                         [(200, 80), (300, 120), (400, 160)])
+                         [(200, 80), (400, 160), (500, 200)])
         self.assertTrue(all('whitelist' not in call.kwargs for call in ocr.call_args_list))
         self.assertTrue(all(call.args[0].getpixel((0, 0)) == 255 for call in ocr.call_args_list))
         # True millimetres remain supported when corroborated, never globally
@@ -362,6 +428,12 @@ class FiguresTests(unittest.TestCase):
             self.assertEqual(creator._read_scale_region(region), (1000000, '1mm'))
         with patch.object(creator, '_ocr_image', side_effect=['10pm', '10um', '10µm']):
             self.assertEqual(creator._read_scale_region(region, require_candidate=True), (10000, '10um'))
+
+    def test_larger_scale_readings_resolve_windows_micro_symbol_misread(self):
+        region = Image.new('L', (50, 20))
+        engine_output = {200: '10mm', 300: '10mm', 400: '10um', 500: '10um'}
+        with patch.object(creator, '_ocr_image', side_effect=lambda image, **_: engine_output[image.width]):
+            self.assertEqual(creator._read_scale_region(region), (10000, '10um'))
 
     def test_scale_reader_leaves_conflicting_or_uncorroborated_units_unknown(self):
         for readings in [['10mm', '10um', '10nm'], ['10pm', '10pm', '10pm'],

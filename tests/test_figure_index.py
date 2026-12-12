@@ -6,13 +6,41 @@ import time
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from tem_workbench.figures import creator
 from tem_workbench.figures.index import FigureMetadataIndex
 
 
 class FigureMetadataIndexTests(unittest.TestCase):
+    def test_failed_ocr_is_reported_and_retried_without_forcing_a_rescan(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = Image.new('L', (120, 100), 128)
+            ImageDraw.Draw(image).rectangle((0, 80, 119, 99), fill=0)
+            source = (root / 'image.png').resolve()
+            image.save(source)
+            index_path = root / 'metadata.json'
+            index = FigureMetadataIndex(index_path)
+            with patch.object(creator, '_tesseract_path', return_value=None):
+                index.start(root)
+                index.thread.join(timeout=15)
+            failed = index.status(root)
+            self.assertEqual(failed['failed'], 1)
+            self.assertIn('Tesseract was not found', failed['errors'][0])
+            self.assertEqual(failed['records'][str(source)]['ocr_status'], 'missing')
+
+            reopened = FigureMetadataIndex(index_path)
+            with patch.object(creator, '_ocr_image', return_value='x2,500 20.0kV'):
+                reopened.start(root)
+                reopened.thread.join(timeout=15)
+            repaired = reopened.status(root)
+            self.assertEqual((repaired['reused'], repaired['failed']), (0, 0))
+            record = repaired['records'][str(source)]
+            self.assertEqual(record['ocr_status'], 'read')
+            self.assertIsNone(record['ocr_error'])
+            self.assertEqual(record['metadata']['magnification']['value'], 2500)
+
     def test_project_preprocessing_excludes_output_images(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
