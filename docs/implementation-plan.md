@@ -2,6 +2,16 @@
 
 Last updated: 12 December 2026
 
+## Grouped Import and editable Basic setup suggestions — completed locally 12 December 2026
+
+Import now shows every active image in the selected study, grouped by sample and condition with thumbnails, hover previews and direct access to image details. The gallery remains complete when Advanced sample/condition filters are set. Reviewed labels take precedence; missing groups reuse the filename/metadata extractors, including numbered replicates such as `a_b_1.png`. Conflicting magnification evidence remains visible and is excluded from automatic setup suggestions.
+
+Basic Prepare adds **Build suggested sets**: one editable set per unplanned sample/condition group, preferring an annotated input and otherwise suggesting the first image. Existing or partly planned groups are left intact. Grouped image choosers support one or several training images. Card arrows move images between Train on and Apply to; changing training selections retains deselected training inputs as application targets. These controls do not start training.
+
+Basic now always includes training images in application and Output, with **S** badges and the existing include/exclude option for output summaries and exports. Prepare's right column contains only additional application images. Existing matching results are reused. Saved classifier provenance determines self-application in exported data, including when the current training plan has been edited. The user prefers continuing with Basic; existing Advanced studies remain available. This supersedes the earlier optional-self-selection behavior in Basic.
+
+Verification: four segmentation JavaScript suites pass. New cases cover numbered replicates, decimal magnification labels, reviewed metadata precedence, conflicts, preserved/duplicate suggestions, multi-image role changes, retained application targets, automatic self-application and frozen result provenance. An isolated browser study imported three numbered images, built one suggested set, moved a second image into training, swapped training selections without dropping targets, and verified automatic self selections in the chooser. Thumbnails/text-only cards were checked at narrow and wide widths. The exported area data excluded all three self-applied results and retained the one independent result. No browser errors. Frontend-only: reload the page; no engine restart, version bump or release.
+
 ## Compact classifier-grouped outputs — completed locally 12 December 2026
 
 Output follows Prepare's training/application relationship: each saved classifier version has one group, with its frozen training images on the left and independently controlled output images on the right. Basic retains latest-only models; Advanced historical selections move into the matching saved-version group. Per-image phase and cutoff/area remain visible; display, opacity, navigation mode and exports move into a small popup. Zoom and original-image hold remain beside the image. The Train viewport must not shrink below half its width (2:1), while Output/Compare viewports use 4:3. Additional controls cause scrolling rather than squeezing the specimen into a shallow strip. Fullscreen retains its available-height canvas.

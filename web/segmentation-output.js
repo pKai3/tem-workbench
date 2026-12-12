@@ -18,8 +18,9 @@
   }
   if(workflow?.mode==='basic'){
    for(const row of workflow.classifier_rows||[]){
-    const family=config.classifiers.find(f=>f.id===row.classifier_id),ref=family?.versions.at(-1)?.ref;
-    for(const id of row.apply_images||[])add(byId.get(id),family||{id:row.id,name:row.name,versions:[]},ref,row.training_images||[]);
+    const family=config.classifiers.find(f=>f.id===row.classifier_id),model=family?.versions.at(-1),ref=model?.ref;
+    const trained=model?.training_images?.map(i=>i.image_id)|| (model?.legacy_image?[model.legacy_image]:[]);
+    for(const id of new Set([...(row.apply_images||[]),...(row.training_images||[]),...trained]))add(byId.get(id),family||{id:row.id,name:row.name,versions:[]},ref,row.training_images||[]);
    }
   }else for(const image of images){
    const status=config.image_status?.[image.id]||{},assigned=status.assignment?.ref;

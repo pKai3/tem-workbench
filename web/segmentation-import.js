@@ -34,13 +34,29 @@
   for(const key of ['sample','sample_name','specimen','specimen_name']){const entry=metadata[key],value=entry?.value??entry;if(typeof value==='string'&&value.trim())return{value:value.trim(),evidence:entry?.source||'Sample metadata'}}
   const stem=name.replace(/\.[^.]+$/,''),condition=stem.search(/[_\s](?:(?:[x×]\s*)?\d+(?:\.\d+)?\s*(?:[kKmM](?:[x×])?|[x×]|°?C|h(?:rs?)?|min)|as[-_ ]?(?:built|cast|received)|annealed|aged|quenched|stress[-_ ]?relieved)(?=$|[_\s-])/i);
   if(condition>0)return{value:stem.slice(0,condition).replace(/[_\s-]+$/,''),evidence:'Filename before condition'};
-  const replicate=stem.replace(/[_\s-](?:rep(?:licate)?|field|image|img)[_\s-]*\d+$/i,'');
+  const replicate=stem.replace(/(?:[_\s-](?:rep(?:licate)?|field|image|img)[_\s-]*|_)\d+$/i,'');
   return{value:replicate!==stem?replicate:fallback||stem,evidence:replicate!==stem?'Filename before image number':fallback?'Default sample':'Filename; review sample grouping'};
  }
  function samplePlan(rows,existing){const names=[...new Set(rows.filter(r=>r.checked&&r.prepared&&!r.done).map(r=>(r.sample||'').trim()).filter(Boolean))];return{created:names.filter(n=>!existing.includes(n)),existing:names.filter(n=>existing.includes(n))}}
- if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,samplePlan,memberships};
+ function groupImages(images){
+  const groups=new Map(),order=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
+  for(const image of images){
+   const metadata={...image.source?.preparation?.metadata,...image.metadata_review?.metadata};
+   let name=normal(image.source?.path).split('/').at(-1)||image.name||'';
+   if(!/\.(?:tiff?|png|jpe?g|bmp|dm[34])$/i.test(name))name+='.tif';
+   const sample=image.sample?.trim()||inferSample(name,metadata).value||'Unassigned';
+   const inferred=inferCondition(name,metadata),condition=image.condition?.trim()||inferred.value;
+   const conflict=!image.condition?.trim()&&inferred.conflict;
+   // Conflicting evidence stays visible and is never silently pooled into a set.
+   const key=JSON.stringify([sample,condition,conflict?image.id:'']);
+   if(!groups.has(key))groups.set(key,{key,sample,condition,conflict,evidence:inferred.evidence,images:[]});
+   groups.get(key).images.push(image);
+  }
+  return [...groups.values()].sort((a,b)=>order(a.sample,b.sample)||order(a.condition,b.condition)).map(g=>({...g,images:g.images.sort((a,b)=>order(a.name,b.name)||order(a.id,b.id))}));
+ }
+ if(typeof module==='object')module.exports={inFolder,folderCondition,magnification,inferCondition,inferSample,samplePlan,memberships,groupImages};
  if(typeof document==='undefined')return;
- window.SegmentationImport={mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
+ window.SegmentationImport={groupImages,mount({api,context,onCatalog,onPick,refresh,openImage,fail}){
   const $=id=>document.getElementById(id),dialog=$('seg-image-browser');
   const samplePicker=SegmentationGrouping.mount($('seg-folder-sample'),()=>({images:context().images||[],project:context().project,study:$('seg-folder-study').value}));
   $('seg-folder-study').addEventListener('input',()=>samplePicker.refresh());

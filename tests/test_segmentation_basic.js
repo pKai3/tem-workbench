@@ -39,3 +39,37 @@ legacyConfig.image_status.a.training={strokes:0,counts:[0,0],classes:['A','B'],p
 const clearedLegacy={id:'legacy-row',classifier_id:'legacy',training_images:['a'],apply_images:['c']};
 assert.equal(rowState(clearedLegacy,legacyConfig).canApply,false,'Cleared legacy training inputs cannot appear ready to apply');
 assert.equal(planState([clearedLegacy],legacyConfig).reviewable.length,0);
+
+const {suggestedRows,moveImage,selectTraining}=require('../web/segmentation-basic.js');
+const {groupImages,inferSample}=require('../web/segmentation-import.js');
+const groupInput=[
+ {id:'a1',name:'a_b_1.png'}, {id:'a2',name:'a_b_2.png'}, {id:'a3',name:'a_b_3.png'},
+ {id:'low',name:'1.5Fe_0.5k',source:{path:'C:\\images\\1.5Fe_0.5k.png'}},
+ {id:'high',name:'1.5Fe_6k'},
+ {id:'manual',name:'1.5Fe_6k_2.png',sample:'Reviewed alloy',condition:'Reviewed condition'},
+ {id:'conflict',name:'alloy_2k_1.png',source:{preparation:{metadata:{magnification:6000}}}},
+ {id:'resolved',name:'alloy_2k_2.png',source:{preparation:{metadata:{magnification:6000}}},metadata_review:{metadata:{magnification:2000}}}
+];
+assert.equal(inferSample('a_b_23.png').value,'a_b');
+const groups=groupImages(groupInput);
+assert.equal(groups.flatMap(g=>g.images).length,groupInput.length,'Grouping keeps every study image');
+assert.deepEqual(groups.find(g=>g.sample==='a_b').images.map(i=>i.id),['a1','a2','a3']);
+assert.deepEqual(groups.filter(g=>g.sample==='1.5Fe').map(g=>g.condition),['0.5k','6k'],'Decimal magnifications in bare image names survive');
+assert.equal(groups.find(g=>g.images[0].id==='manual').condition,'Reviewed condition');
+assert.equal(groups.find(g=>g.images[0].id==='conflict').conflict,true);
+assert.equal(groups.find(g=>g.images[0].id==='resolved').conflict,false);
+const suggestions=suggestedRows(groups,[],{a2:{training:{strokes:2,counts:[1,1]}}});
+assert.deepEqual(suggestions.find(r=>r.training_images.includes('a2')),{training_images:['a2'],apply_images:['a1','a3']},'Prefer an annotated replicate; others are additional targets');
+assert.ok(!suggestions.some(r=>r.training_images.includes('conflict')),'Conflicting conditions need review before suggestions');
+assert.deepEqual(suggestedRows(groups,suggestions),[],'Building suggestions twice does not duplicate sets');
+assert.ok(!suggestedRows(groups,[{training_images:['a1'],apply_images:[]}]).some(r=>r.training_images.some(id=>id==='a2'||id==='a3')),'Partly planned groups do not silently create a competing classifier');
+const moved=moveImage({training_images:['a2'],apply_images:['a1','a3']},'a1','apply_images');
+assert.deepEqual(moved,{apply_images:['a3'],training_images:['a2','a1']},'Move another replicate into pooled training');
+assert.deepEqual(moveImage(moved,'a2','training_images'),{training_images:['a1'],apply_images:['a3','a2']},'Move training image back to application');
+assert.deepEqual(selectTraining({training_images:['a1','a2'],apply_images:['a3']},['a2','a3']),{training_images:['a2','a3'],apply_images:['a1']},'Changing training selections preserves deselected inputs as application targets');
+const selfOnly={...row,training_images:['a','b'],apply_images:[]};
+config.jobs=[];
+assert.equal(rowState(selfOnly,config).canApply,true,'Training-only sets can apply automatically to themselves');
+assert.deepEqual(rowState(selfOnly,config).targets,['a','b']);
+assert.deepEqual(rowState({...selfOnly,apply_images:['a','c']},config).targets,['a','b','c'],'Self targets are applied once');
+console.log('Import grouping and editable suggestions: replicate names, reviewed metadata, conflicts, preserved plans, multi-image moves and automatic self-application passed.');

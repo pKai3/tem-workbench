@@ -2,6 +2,20 @@
 (() => {
  'use strict';
  const refKey=ref=>ref?ref.image+'/'+ref.version:'';
+ const targets=row=>[...new Set([...(row.training_images||[]),...(row.apply_images||[])])];
+ const selectTraining=(row,ids)=>({training_images:ids,apply_images:targets(row).filter(id=>!ids.includes(id))});
+ function moveImage(row,id,from){
+  const to=from==='training_images'?'apply_images':'training_images';
+  return{[from]:(row[from]||[]).filter(i=>i!==id),[to]:[...new Set([...(row[to]||[]),id])]};
+ }
+ function suggestedRows(groups,rows,status={}){
+  const used=new Set(rows.flatMap(targets));
+  return groups.filter(g=>!g.conflict&&g.images.length&&!g.images.some(i=>used.has(i.id))).map(g=>{
+   const score=i=>{const t=status[i.id]?.training;return t?.strokes?1000+(t.counts||[]).filter(Boolean).length:0};
+   const chosen=[...g.images].sort((a,b)=>score(b)-score(a))[0];
+   return{training_images:[chosen.id],apply_images:g.images.filter(i=>i.id!==chosen.id).map(i=>i.id)};
+  });
+ }
  function latestResults(entries,catalog){const latest=new Set(catalog.map(f=>refKey(f.versions.at(-1)?.ref)));return entries.filter(e=>latest.has(refKey(e.model_ref)))}
  function imageUses(rows){
   const uses=new Map();
@@ -15,7 +29,7 @@
   return new Map([...uses].map(([id,families])=>[id,[...families.values()].map(use=>[...use.rows].join(', ')+' · '+[...use.roles].join(' + '))]));
  }
  function rowState(row,config){
-  const images=new Map(config.studies.map(i=>[i.id,i])),training=row.training_images||[],targets=row.apply_images||[];
+  const images=new Map(config.studies.map(i=>[i.id,i])),training=row.training_images||[],apply=targets(row);
   const family=config.classifiers.find(f=>f.id===row.classifier_id),model=family?.versions.at(-1);
   const stats=training.map(id=>config.image_status?.[id]?.training),classes=stats[0]?.classes||[];
   const missing=training.filter((id,i)=>!images.has(id)||!stats[i]?.strokes);
@@ -27,19 +41,19 @@
   if(model?.legacy_image&&training.length===1&&training[0]===model.legacy_image)matches=!stats[0]?.pending;
   if(matches&&stats[0]?.settings)matches=Object.keys(model.settings).every(k=>JSON.stringify(model.settings[k])===JSON.stringify(stats[0].settings[k]));
   const job=config.jobs.find(j=>['queued','running'].includes(j.state)&&(j.basic_row===row.id||row.classifier_id&&j.classifier_family?.id===row.classifier_id));
-  const applied=targets.filter(id=>(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(model?.ref))).length;
+  const applied=apply.filter(id=>(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(model?.ref))).length;
   const status=job?(job.state==='queued'?'Training queued':'Training…'):!training.length?'Choose training images':missing.length?'Label '+missing.length+' image'+(missing.length===1?'':'s'):!compatible?'Match class names across training images':!covered?'Add examples of every class':!model?'Ready to train':!matches?'Changes need training':'v'+model.number+' · latest';
-  return{family,model,ready,matches,job,missing,applied,status,canApply:Boolean(ready&&model&&matches&&!job&&targets.length&&targets.every(id=>images.has(id)))};
+  return{family,model,ready,matches,job,missing,applied,status,targets:apply,canApply:Boolean(ready&&model&&matches&&!job&&apply.length&&apply.every(id=>images.has(id)))};
  }
  function planState(rows,config){
   const states=rows.map(row=>({row,...rowState(row,config)}));
   const reviewable=states.filter(s=>s.ready&&s.model&&s.matches&&!s.job).map(s=>({...s,reviewImages:s.row.training_images.filter(id=>!(config.image_status?.[id]?.predictions||[]).some(p=>refKey(p.model_ref)===refKey(s.model.ref))&&!config.jobs.some(j=>j.study===id&&refKey(j.model_ref)===refKey(s.model.ref)&&['queued','running'].includes(j.state)))})).filter(s=>s.reviewImages.length);
   return{states,reviewable,trainable:states.filter(s=>s.ready&&!s.matches&&!s.job),applicable:states.filter(s=>s.canApply),total:states.length};
  }
- if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState};
+ if(typeof module==='object')module.exports={rowState,latestResults,imageUses,planState,suggestedRows,moveImage,selectTraining};
  if(typeof document==='undefined')return;
  window.SegmentationBasic={latestResults,mount({context,api,flush,refresh,openImage,setMode,models,requireFiji,fail}){
-  const $=id=>document.getElementById(id);let signature='',guideSignature='',focusedRow='',picker=null,busy=false,scope='',navigationEpoch=0;
+  const $=id=>document.getElementById(id);let signature='',guideSignature='',importSignature='',focusedRow='',picker=null,busy=false,scope='',navigationEpoch=0;
   const node=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(css)n.className=css;return n};
   const guard=fn=>async()=>{try{$('basic-plan-error').textContent='';await fn()}catch(e){$('basic-plan-error').textContent=e.message;fail(e)}};
   const button=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=guard(fn);return b};
@@ -67,7 +81,7 @@
    try{
     for(const s of plan.applicable){
      if(scope!==key)break;
-     const images=c.config.studies.filter(i=>s.row.apply_images.includes(i.id));
+     const images=c.config.studies.filter(i=>s.targets.includes(i.id));
      await models().applyToImages(images,s.model.ref);count++;
     }
     if(scope===key){$('basic-training-notice').textContent=count+' / '+plan.total+' classifiers applied'+(count<plan.total?' · incomplete sets skipped':'');setMode('output')}
@@ -75,23 +89,51 @@
   }
   function openPicker(row,field){
    const c=context();picker={row:structuredClone(row),field,project:c.workflow.project,name:c.workflow.name,selected:new Set(row[field])};
-   $('basic-images-title').textContent=field==='training_images'?'Choose training images':'Choose images to apply to';$('basic-images-help').textContent=field==='training_images'?'Mark examples on each selected image. All selected images must use the same classes; training uses the first image’s settings.':'Only checked images receive this classifier. Existing matching results are reused.';
+   $('basic-images-title').textContent=field==='training_images'?'Choose training images':'Choose additional images';$('basic-images-help').textContent=field==='training_images'?'Choose one or more images. Mark examples on each, using the same classes; training uses the first image’s settings. Training images always receive their own classifier.':'Training images are included automatically. Choose additional images to receive this classifier. Existing matching results are reused.';
    $('basic-images-error').textContent='';const list=$('basic-images-list');list.replaceChildren();
-   for(const image of c.images){
+   for(const group of SegmentationImport.groupImages(c.images)){
+    const section=node('section',undefined,'seg-picker-group'),heading=node('h3',group.sample+' · '+(group.condition||'Unspecified condition'));section.append(heading);list.append(section);
+    for(const image of group.images){
     const label=node('label',image.name,'seg-basic-image-choice'),check=node('input');
-    check.type='checkbox';check.value=image.id;check.checked=picker.selected.has(image.id);
+    const automatic=field==='apply_images'&&row.training_images.includes(image.id);
+    check.type='checkbox';check.value=image.id;check.checked=automatic||picker.selected.has(image.id);check.disabled=automatic;
     check.onchange=()=>{if(check.checked)picker.selected.add(image.id);else picker.selected.delete(image.id)};
     SegmentationImagePreview.attach(label,image);label.prepend(check);
     const count=c.config.image_status?.[image.id]?.training?.strokes||0;
-    label.querySelector('.seg-image-label-text').append(node('small',count+' strokes · '+image.width+' × '+image.height+' px'));
-    list.append(label);
-   }
+    label.querySelector('.seg-image-label-text').append(node('small',(automatic?'S · included automatically · ':'')+count+' strokes · '+image.width+' × '+image.height+' px'));
+    section.append(label);
+   }}
    $('basic-images-other').hidden=field==='training_images';$('basic-images-dialog').showModal();
   }
-  $('basic-images-none').onclick=()=>{picker.selected.clear();for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=false};
-  $('basic-images-other').onclick=()=>{picker.selected=new Set(context().images.filter(i=>!picker.row.training_images.includes(i.id)).map(i=>i.id));for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=picker.selected.has(input.value)};
-  $('basic-images-save').onclick=async()=>{if(!picker)return;const p=picker;$('basic-images-save').disabled=true;try{if(p.project!==context().workflow?.project||p.name!==context().workflow?.name)throw new Error('Study selection changed. Reopen the image chooser.');await update({row:p.row.id,revision:p.row.revision,[p.field]:[...p.selected]});$('basic-images-dialog').close();picker=null;await refresh();render(true)}catch(e){$('basic-images-error').textContent=e.message}finally{$('basic-images-save').disabled=false}};
+  $('basic-images-none').onclick=()=>{picker.selected.clear();for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=input.disabled};
+  $('basic-images-other').onclick=()=>{picker.selected=new Set(context().images.filter(i=>!picker.row.training_images.includes(i.id)).map(i=>i.id));for(const input of $('basic-images-list').querySelectorAll('input'))input.checked=input.disabled||picker.selected.has(input.value)};
+  $('basic-images-save').onclick=async()=>{if(!picker)return;const p=picker;$('basic-images-save').disabled=true;try{if(p.project!==context().workflow?.project||p.name!==context().workflow?.name)throw new Error('Study selection changed. Reopen the image chooser.');const selection=p.field==='training_images'?selectTraining(p.row,[...p.selected]):{[p.field]:[...p.selected]};await update({row:p.row.id,revision:p.row.revision,...selection});$('basic-images-dialog').close();picker=null;await refresh();render(true)}catch(e){$('basic-images-error').textContent=e.message}finally{$('basic-images-save').disabled=false}};
   $('basic-row-add').onclick=guard(async()=>{const row=await update({});await refresh();render(true);openPicker(row,'training_images')});
+  $('basic-build-sets').onclick=guard(async()=>{
+   if(busy)return;busy=true;const key=scope;render(true);
+   let added=0;
+   try{
+    await flush();await refresh();if(scope!==key)return;
+    const c=context(),suggestions=suggestedRows(SegmentationImport.groupImages(c.images),rows(),c.config.image_status);
+    for(const suggestion of suggestions){if(scope!==key)break;await update(suggestion);added++}
+    if(scope===key)$('basic-plan-notice').textContent=added+' suggested set'+(added===1?'':'s')+' added. Choose one or more training images, or use the card arrows. Existing sets were kept.';
+   }finally{busy=false;await refresh();render(true)}
+  });
+  function renderImported(){
+   const c=context(),sig=JSON.stringify(c.images);if(sig===importSignature)return;importSignature=sig;
+   const groups=SegmentationImport.groupImages(c.images),host=$('seg-imported-images');host.replaceChildren();
+   for(const group of groups){
+    const section=node('section',undefined,'seg-imported-group'),heading=node('h3',group.sample+' · '+(group.condition||'Unspecified condition')+' · '+group.images.length);
+    section.append(heading);if(group.conflict){const warning=node('p','Conflicting condition metadata · review before building a set','hint');warning.title=group.evidence;section.append(warning)}
+    const grid=node('div',undefined,'seg-imported-grid');
+    for(const image of group.images){
+     const card=button(image.name,async()=>{const generation=++navigationEpoch,key=scope;await flush();if(generation!==navigationEpoch||key!==scope)return;await openImage(image.id);if(generation!==navigationEpoch||key!==scope)return;$('field-details').click()});
+     card.title='Image details · edit sample and condition';SegmentationImagePreview.attach(card,image);
+     card.querySelector('.seg-image-label-text').append(node('small',image.width+' × '+image.height+' px'));grid.append(card);
+    }
+    section.append(grid);host.append(section);
+   }
+  }
   function renderGuide(){
    const c=context(),row=activeRow(),host=$('basic-training-guide');host.hidden=c.workflow?.mode!=='basic'||c.mode!=='train';if(host.hidden)return;
    const plan=planState(rows(),c.config),index=rows().findIndex(r=>r.id===row?.id),ids=row?.training_images||[];
@@ -109,34 +151,38 @@
   }
   async function labelImage(row){if(row)await label(row,row.training_images[0])}
   function render(force=false){
-   const c=context(),basic=c.workflow?.mode==='basic',nextScope=JSON.stringify([c.workflow?.project,c.workflow?.name]);if(scope!==nextScope){focusedRow='';scope=nextScope;signature='';guideSignature='';$('basic-training-notice').textContent='';$('basic-plan-notice').textContent=''}
+   const c=context(),basic=c.workflow?.mode==='basic',nextScope=JSON.stringify(c.selection||[c.workflow?.project,c.workflow?.name]);if(scope!==nextScope){focusedRow='';scope=nextScope;signature='';guideSignature='';importSignature='';$('basic-training-notice').textContent='';$('basic-plan-notice').textContent=''}
    $('advanced-prepare-empty').hidden=basic||c.mode!=='prepare'||Boolean(c.sid);$('basic-plan').hidden=!basic||c.mode!=='prepare';$('basic-import-stage').hidden=c.mode!=='import';
-   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study. Add more, or continue to Prepare.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;
+   $('basic-import-summary').textContent=c.images.length?c.images.length+' images in this study · grouped by sample and condition. Select a card to review its details.':'Choose the images you want to work with.';$('basic-import-next').disabled=!c.images.length;renderImported();
    $('basic-current-image').textContent=c.config.studies.find(i=>i.id===c.sid)?.name||'Choose an image in Prepare';
    const navigation=navigationImages(),index=navigation.indexOf(c.sid);$('basic-image-prev').disabled=index<=0;$('basic-image-next').disabled=index<0||index>=navigation.length-1;$('basic-image-details').disabled=!c.sid;
    renderGuide();if(!basic)return;
-   const state=JSON.stringify([c.workflow,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
-   $('basic-row-add').disabled=!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next').disabled=!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
+   const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
+   const groups=SegmentationImport.groupImages(c.images),suggestions=suggestedRows(groups,rows(),c.config.image_status);
+   $('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!suggestions.length;$('basic-build-sets').title=suggestions.length+' unplanned groups · prefers images with strokes; review selections before training';
+   $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
    const shared=imageUses(rows());
    for(const [index,row]of rows().entries()){
     const s=rowState(row,c.config),tr=node('tr'),left=node('td'),right=node('td');
     for(const [cell,field]of [[left,'training_images'],[right,'apply_images']]){
-     const chips=node('div',undefined,'seg-basic-chips');for(const id of row[field]){
+     const chips=node('div',undefined,'seg-basic-chips'),ids=field==='apply_images'?row[field].filter(id=>!row.training_images.includes(id)):row[field];for(const id of ids){
       const image=c.config.studies.find(i=>i.id===id),chip=button(image?.name||'Removed image',()=>field==='training_images'?label(row,id):openImage(id).then(()=>setMode('output')));chip.disabled=!image;if(image)SegmentationImagePreview.attach(chip,image);
-      const uses=shared.get(id)||[],self=row.training_images.includes(id)&&row.apply_images.includes(id);if(uses.length>1||self){
+      const uses=shared.get(id)||[],self=row.training_images.includes(id);
        const wrapper=node('span',undefined,'seg-basic-image-use'),help=node('span',undefined,'settings-help');
        const description='Selected for '+uses.length+' classifiers: '+uses.join('; ')+'.';
        const badge=node('button',uses.length+'×','seg-shared-image-badge'),popup=node('span',description,'settings-help-popup');
        badge.type='button';badge.setAttribute('aria-label',description);popup.setAttribute('role','tooltip');
-       if(uses.length>1)help.append(badge,popup);const badges=node('span',undefined,'seg-card-badges');wrapper.append(chip,badges);badges.append(help);if(self){const tag=node('span','S','seg-self-badge');tag.tabIndex=0;tag.title='Self-applied: this image is selected to train and receive this classifier.';tag.setAttribute('aria-label',tag.title);badges.append(tag)}chips.append(wrapper);
-      }else chips.append(chip);
+       if(uses.length>1)help.append(badge,popup);const badges=node('span',undefined,'seg-card-badges');wrapper.append(chip,badges);badges.append(help);if(self){const tag=node('span','S','seg-self-badge');tag.tabIndex=0;tag.title='Self-applied automatically. Exports can exclude training-image results.';tag.setAttribute('aria-label',tag.title);badges.append(tag)}
+       const move=button(field==='training_images'?'→':'←',async()=>{if(busy)return;busy=true;render(true);try{await update({row:row.id,revision:row.revision,...moveImage(row,id,field)});await refresh()}finally{busy=false;render(true)}});
+       move.className='seg-card-move';move.title='Move '+(image?.name||'image')+(field==='training_images'?' to Apply to':' to Train on')+(s.model?' · retraining will be needed':'');move.setAttribute('aria-label',move.title);move.disabled=busy||Boolean(s.job);wrapper.append(move);chips.append(wrapper);
      }
-     if(!row[field].length)chips.append(node('span',field==='training_images'?'Choose images to label':'Choose target images','hint'));cell.append(chips);
+     if(!ids.length)chips.append(node('span',field==='training_images'?'Choose images to label':'No additional images','hint'));cell.append(chips);
      const actions=node('div',undefined,'seg-row');const choose=button('Choose images…',()=>openPicker(row,field));choose.disabled=busy||Boolean(s.job);actions.append(choose);
      if(field==='training_images'){
       if(!s.model&&!s.job)actions.append(button('Remove row',async()=>{await update({row:row.id,revision:row.revision,remove:true});await refresh()}));
-      cell.append(actions,node('small','Set '+(index+1)+' · '+s.status,'seg-basic-row-status'));
-     }else cell.append(actions,node('small',s.model?s.applied+' / '+row.apply_images.length+' results use v'+s.model.number+' (latest)':'Train this set in the next step','seg-basic-row-status'));
+      const group=groups.find(g=>g.images.some(i=>i.id===row.training_images[0])),same=group&&row.training_images.every(id=>group.images.some(i=>i.id===id));
+      cell.append(actions,node('small','Set '+(index+1)+(same?' · '+group.sample+' / '+(group.condition||'Unspecified'):'')+' · '+s.status,'seg-basic-row-status'));
+     }else cell.append(actions,node('small',s.model?s.applied+' / '+s.targets.length+' results use v'+s.model.number+' (latest)':'Training images are also applied automatically','seg-basic-row-status'));
 
     }
     tr.append(left,right);body.append(tr);
