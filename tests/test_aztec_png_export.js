@@ -13,7 +13,7 @@ function canvas(){
  const log=[],stack=[];let scale=1;
  const ctx={font:'10px system-ui',imageSmoothingEnabled:true,
   scale(x,y){assert.equal(x,y);scale*=x},save(){stack.push({scale,font:this.font,align:this.textAlign,smoothing:this.imageSmoothingEnabled})},restore(){const s=stack.pop();scale=s.scale;this.font=s.font;this.textAlign=s.align;this.imageSmoothingEnabled=s.smoothing},
-  measureText(text){return {width:text.length*parseFloat(this.font.match(/([\d.]+)px/)[1])*.5}},
+  measureText(text){const size=parseFloat(this.font.match(/([\d.]+)px/)[1]);return {width:text.length*size*.5,actualBoundingBoxAscent:size*.8,actualBoundingBoxDescent:size*.3}},
   fillText(text,...args){log.push({type:'text',text,args,scale,font:this.font,align:this.textAlign})},
   drawImage(img,...args){log.push({type:'image',source:img.src,args,scale,smoothing:this.imageSmoothingEnabled})},
   createLinearGradient(){return {addColorStop(){}}},
@@ -63,6 +63,8 @@ const settings={kind:'map',result,options:{png_background:'white',brightness:1,p
  const physical=out.log.find(c=>c.type==='text'&&c.text==='5 µm'),physicalShade=out.log.find(c=>c.type==='roundedFill'&&c.colour==='rgba(5,10,16,.78)');
  assert.ok(physicalShade&&out.log.indexOf(physicalShade)<out.log.indexOf(physical),'The scale bar shades its label and line');
  assert.match(physical.font,/^700 /,'The scale bar label uses bold type');
+ const physicalIndex=out.log.indexOf(physical),borderTop=out.log[physicalIndex-2].args[1],fontSize=Number(physical.font.match(/([\d.]+)px/)[1]);
+ assert.ok(borderTop-(physical.args[1]+fontSize*.3+scaleBar.geometry(320,40000,'nm').stroke)>=scaleBar.geometry(320,40000,'nm').gap-1e-9,'The outlined label clears the scale-bar border in PNG output');
  await window.aztecExport.png({...settings,options:{...settings.options,scale_unit_mode:'fixed',scale_unit:'mm'}});
  assert.ok(canvases.at(-1).log.some(c=>c.type==='text'&&c.text==='0.005 mm'),'Fixed unit applies to PNG scale bars');
  const fontPx=c=>Number(c.font.match(/([\d.]+)px/)[1])*c.scale;

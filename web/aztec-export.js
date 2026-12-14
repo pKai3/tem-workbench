@@ -87,20 +87,24 @@ window.aztecScaleBar={
    margin:Math.max(16,Math.round(640*.035))*scale,height:Math.max(5,Math.round(640*.008))*1.5*scale,
    fontSize:Math.max(24,Math.round(640*14/320)*1.3)*scale,border:2*scale,stroke:Math.max(2,Math.floor(640/300))*scale,gap:Math.max(7,Math.round(640*.008))*scale,padding:Math.max(6,640*7/320)*scale};
  },
- position(bar,bounds,labelWidth,position='bottom-left',topLeft=0){
+ position(bar,bounds,labelWidth,position='bottom-left',topLeft=0,textMetrics={}){
   position=window.aztecOverlayPlacement.corner(position,'bottom-left');
   const contentWidth=Math.max(bar.pixels,labelWidth),contentLeft=position.endsWith('right')?bounds.right-bar.margin-contentWidth:bounds.left+bar.margin;
   const x=contentLeft+(contentWidth-bar.pixels)/2;
-  const y=position.startsWith('top')?bounds.top+bar.margin+bar.fontSize+bar.gap+bar.padding+window.aztecOverlayPlacement.reserve(position,topLeft):bounds.bottom-bar.margin-bar.height-bar.padding-window.aztecOverlayPlacement.reserve(position,topLeft);
-  const labelX=contentLeft+(contentWidth-labelWidth)/2,labelY=y-bar.gap;
-  return {x,y,labelX,labelY,shadeX:contentLeft-bar.padding,shadeY:labelY-bar.fontSize-bar.padding,shadeWidth:contentWidth+2*bar.padding,shadeHeight:bar.fontSize+bar.gap+bar.height+2*bar.padding};
+  const ascent=Number.isFinite(textMetrics.ascent)?textMetrics.ascent:bar.fontSize*.8,descent=Number.isFinite(textMetrics.descent)?textMetrics.descent:bar.fontSize*.25;
+  const reserve=window.aztecOverlayPlacement.reserve(position,topLeft);
+  const y=position.startsWith('top')?bounds.top+bar.margin+reserve+ascent+descent+bar.gap+bar.border+2*bar.stroke+bar.padding:bounds.bottom-bar.margin-bar.height-bar.border-bar.padding-reserve;
+  const labelX=contentLeft+(contentWidth-labelWidth)/2,labelY=y-bar.border-bar.gap-bar.stroke-descent;
+  const shadeY=labelY-ascent-bar.stroke-bar.padding;
+  return {x,y,labelX,labelY,shadeX:contentLeft-bar.padding,shadeY,shadeWidth:contentWidth+2*bar.padding,shadeHeight:y+bar.height+bar.border+bar.padding-shadeY};
  },
  draw(ctx,left,bottom,width,fieldWidth,unit,placement={}){
   const bar=this.geometry(width,fieldWidth,unit,placement.displayUnit);if(!bar)return;
   ctx.save();ctx.font=`700 ${bar.fontSize}px system-ui`;
-  let labelWidth=ctx.measureText(bar.label).width;
-  for(let i=0;i<40&&labelWidth<bar.pixels+2*bar.border;i++){bar.fontSize*=1.08;ctx.font=`700 ${bar.fontSize}px system-ui`;labelWidth=ctx.measureText(bar.label).width}
-  const {x,y,labelX,labelY,shadeX,shadeY,shadeWidth,shadeHeight}=this.position(bar,{left,right:left+width,top:placement.top||0,bottom},labelWidth,placement.position,placement.topLeft);
+  let measured=ctx.measureText(bar.label);
+  for(let i=0;i<40&&measured.width<bar.pixels+2*bar.border;i++){bar.fontSize*=1.08;ctx.font=`700 ${bar.fontSize}px system-ui`;measured=ctx.measureText(bar.label)}
+  const textMetrics={ascent:measured.actualBoundingBoxAscent,descent:measured.actualBoundingBoxDescent};
+  const {x,y,labelX,labelY,shadeX,shadeY,shadeWidth,shadeHeight}=this.position(bar,{left,right:left+width,top:placement.top||0,bottom},measured.width,placement.position,placement.topLeft,textMetrics);
   ctx.fillStyle='rgba(5,10,16,.78)';ctx.beginPath();ctx.roundRect(shadeX,shadeY,shadeWidth,shadeHeight,Math.max(4,width/160));ctx.fill();
   ctx.fillStyle='#000';ctx.fillRect(x-bar.border,y-bar.border,bar.pixels+2*bar.border,bar.height+2*bar.border);
   ctx.fillStyle='#fff';ctx.fillRect(x,y,bar.pixels,bar.height);

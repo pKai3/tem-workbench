@@ -1339,7 +1339,8 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
    const text=add('text',{x:0,y:0,fill:'#fff',stroke:'#000','stroke-width':2*bar.stroke,'paint-order':'stroke','stroke-linejoin':'round','font-size':bar.fontSize,'font-family':'system-ui','font-weight':700,'text-anchor':'middle'},bar.label);
    let labelWidth=text.getComputedTextLength();
    for(let i=0;i<40&&labelWidth<bar.pixels+2*bar.border;i++){bar.fontSize*=1.08;text.setAttribute('font-size',bar.fontSize);labelWidth=text.getComputedTextLength()}
-   const point=window.aztecScaleBar.position(bar,bounds,labelWidth,position,reserve),start=point.x,base=point.y;
+   const glyph=text.getBBox(),textMetrics=glyph.height>0?{ascent:Math.max(0,-glyph.y),descent:Math.max(0,glyph.y+glyph.height)}:{};
+   const point=window.aztecScaleBar.position(bar,bounds,labelWidth,position,reserve,textMetrics),start=point.x,base=point.y;
    const name=cell.querySelector('.eds-overview-name');if(name&&position==='bottom-right'){name.style.left='5px';name.style.right='auto'}
    const shade=add('rect',{x:point.shadeX,y:point.shadeY,width:point.shadeWidth,height:point.shadeHeight,rx:Math.max(4,visible/160),fill:'rgba(5,10,16,.78)'});
    const border=add('rect',{x:start-bar.border,y:base-bar.border,width:bar.pixels+2*bar.border,height:bar.height+2*bar.border,fill:'#000'});

@@ -29,5 +29,9 @@ for(const corner of window.aztecOverlayPlacement.corners){
  assert.ok(placed.x>=bounds.left&&placed.x+geometry.pixels<=bounds.right);
  assert.ok(placed.labelY-geometry.fontSize>=bounds.top&&placed.y+geometry.height<=bounds.bottom);
  assert.equal(placed.x>180,corner.endsWith('right'));assert.equal(placed.y<150,corner.startsWith('top'));
+ const descent=geometry.fontSize*.3,measured=bar.position(geometry,bounds,50,corner,30,{ascent:geometry.fontSize*.8,descent});
+ assert.ok(measured.y-geometry.border-(measured.labelY+descent+geometry.stroke)>=geometry.gap-1e-9,'The outlined µ glyph clears the scale-bar border');
+ assert.ok(measured.shadeY<=measured.labelY-geometry.fontSize*.8-geometry.stroke,'The shade covers the label');
+ assert.ok(measured.shadeY+measured.shadeHeight>=measured.y+geometry.height+geometry.border,'The shade covers the bar');
 }
 console.log('Shared Figures/Maps 5× crops, image filters, viewport placement and calibrated Figures-style bars passed.');
