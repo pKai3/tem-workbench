@@ -28,6 +28,17 @@ class FileReader{readAsDataURL(blob){this.result='data:image/png;test';this.onlo
 class XMLSerializer{serializeToString(svg){svgs.push(svg);return '<svg/>'}}
 const window={};const context={window,document,Image:MockImage,FileReader,XMLSerializer};
 for(const file of ['web/aztec-distributions.js','web/aztec-ipf-legend.js','web/aztec-export.js'])vm.runInNewContext(fs.readFileSync(file,'utf8'),context);
+const scaleBar=window.aztecScaleBar;
+assert.equal(scaleBar.sharedUnit([{width:40000,distance_unit:'nm'},{width:20000,distance_unit:'nm'}]),'um','Free chooses one compact unit across calibrated rows');
+assert.equal(scaleBar.sharedUnit([{width:40000,distance_unit:'nm'},{width:0,distance_unit:'nm'},{width:100,distance_unit:'px'}]),'um','Invalid and pixel-only rows do not change the physical unit');
+assert.equal(scaleBar.sharedUnit([{width:2000000,height:2000000,distance_unit:'nm'},{width:10,height:10,distance_unit:'nm'}],{spatial:'crop'}),'nm','Free uses the displayed crop field when choosing the shared unit');
+assert.equal(scaleBar.sharedUnit([{width:40000,distance_unit:'nm'}],{scale_unit_mode:'fixed',scale_unit:'mm'}),'mm');
+const freeBar=scaleBar.geometry(320,40000,'nm','um'),fixedBar=scaleBar.geometry(320,40000,'nm','mm');
+assert.equal(freeBar.label,'5 µm');assert.equal(fixedBar.label,'0.005 mm');
+assert.equal(scaleBar.geometry(320,40,'µm').label,'5 µm','Micro-symbol source units remain readable');
+assert.equal(freeBar.value,fixedBar.value,'Unit formatting retains the selected physical distance');
+assert.equal(freeBar.pixels,fixedBar.pixels,'Unit formatting retains the bar pixel length');
+assert.equal(freeBar.height,3.75,'The Standard bar uses the 50% thicker Figures proportions');
 const group={id:'kam',label:'KAM',unit:'degrees',edges:[0,1,2],exceedance_thresholds:[0,1,2],series:[{acquisition:'a',pixels:4,excluded:0,counts:[1,3],exceedance_percent:[75,25,0],mean:1,median:.9,p99:1.8}]};
 const result={kam:{},normalisation:'none',ipf_direction:'Z',scale_scope:'all',kam_colour_stops:['#0000ff','#00ff00','#ffff00','#ff0000'],
  rows:[{acquisition:'a',label:'AB',width:40000,height:30000,distance_unit:'nm',overviews:[{path:'private-source-name',label:'Electron Image 1',image:'overview',full_resolution:true,source_shape:[768,1024],crop_points:[[0,0],[1024,768]]}],
@@ -49,6 +60,11 @@ const settings={kind:'map',result,options:{png_background:'white',brightness:1,p
  assert.ok(out.log.indexOf(backdrop)<out.log.indexOf(minimum),'Background is drawn behind the endpoint labels');
  assert.ok(!text.some(c=>c.text==='0 – 3°'),'The combined right-aligned range is replaced by two endpoints');
  assert.ok(!text.some(c=>/H5OINA|Electron Image 1|private-source-name/.test(c.text)),'Caption/source qualifiers do not belong in the exported image');
+ const physical=out.log.find(c=>c.type==='text'&&c.text==='5 µm'),physicalShade=out.log.find(c=>c.type==='roundedFill'&&c.colour==='rgba(5,10,16,.78)');
+ assert.ok(physicalShade&&out.log.indexOf(physicalShade)<out.log.indexOf(physical),'The scale bar shades its label and line');
+ assert.match(physical.font,/^700 /,'The scale bar label uses bold type');
+ await window.aztecExport.png({...settings,options:{...settings.options,scale_unit_mode:'fixed',scale_unit:'mm'}});
+ assert.ok(canvases.at(-1).log.some(c=>c.type==='text'&&c.text==='0.005 mm'),'Fixed unit applies to PNG scale bars');
  const fontPx=c=>Number(c.font.match(/([\d.]+)px/)[1])*c.scale;
  const label=text.find(c=>c.text==='AB');assert.equal(fontPx(label)/1024,18/320,'Native-resolution export keeps the original label-to-panel proportions');
  const edsResult={...result,kam:null,mode:'signal',rows:[{...result.rows[0],tiles:[{channel:'V',label:'V',image:'v',shape:[300,400],image_limits:[.804,1.2]}]}]};

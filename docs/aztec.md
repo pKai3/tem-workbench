@@ -53,6 +53,13 @@ with comparisons and used by PNG exports. Existing defaults are retained: physic
 bars bottom-left (overview-only for KAM/IPF), IPF keys top-right and KAM scales
 bottom-right. An overlay sharing a corner with a panel label leaves space for that label. KAM scales also offer Off / One map / All maps, retaining the chosen acquisition when switching scopes.
 
+Physical map scale bars use the Figures Standard display: a bold label and thicker
+bar share a translucent dark background. **Units** defaults to **Free**, which picks
+one nm, µm or mm unit for the calibrated images in the view. **Fixed** lets you
+choose the unit. The measured bar length stays the same when its label unit changes.
+The setting is saved with the view or comparison and applies to Live, As Exported
+and PNG output.
+
 Map settings are grouped into a left **General & overview** column followed by
 **IPF** and **KAM**, shown only when that map type is enabled. EDS uses a general
 column and an **EDS maps** column. Comparable controls share aligned rows, starting with inputs and computation, then labels, scale/key settings, colours and positions. KAM colours sit to the right of the KAM scale position on the final row; its scale scope, map target, shared scales and colour limits share one wrapping row. The general column stays left;

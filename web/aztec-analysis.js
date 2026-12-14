@@ -237,7 +237,7 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
   const channelNames=channelNamesFor(comparison?all:[chosen]);
   const preferenceKey=comparison?viewKey(chosen.table):projectKey()+':'+chosen.table,selection=selections[preferenceKey];
   const kam=chosen.table==='KamMapImages',compositionMap=['QuantMapImages','AtomicMapImages'].includes(chosen.table);
-  const defaults={eds_layout:'separate',eds_layers:{},mode:kind==='map'?(compositionMap?'signal':comparison?'ratio':'both'):'signal',denominator:channelNames.find(s=>s.startsWith('Ti '))||channelNames[0],normalisation:'none',map_palette:'black',smoothing:kind==='map'?1:10,smoothing_unit:comparison&&!compositionMap?'nm':'px',brightness:1.5,match_overview_tone:false,hover_detail:true,low:.7,high:1.3,upper:.5,background:true,raw:false,layout:'stacked',spatial:'physical',scale_scope:'element',show_denominator:true,reference_orientation:'native',trim_mode:'full',trim_length:null,line_offsets:{}};
+  const defaults={eds_layout:'separate',eds_layers:{},mode:kind==='map'?(compositionMap?'signal':comparison?'ratio':'both'):'signal',denominator:channelNames.find(s=>s.startsWith('Ti '))||channelNames[0],normalisation:'none',map_palette:'black',smoothing:kind==='map'?1:10,smoothing_unit:comparison&&!compositionMap?'nm':'px',brightness:1.5,match_overview_tone:false,hover_detail:true,low:.7,high:1.3,upper:.5,background:true,raw:false,layout:'stacked',spatial:'physical',scale_scope:'element',scale_unit_mode:'free',scale_unit:'um',show_denominator:true,reference_orientation:'native',trim_mode:'full',trim_length:null,line_offsets:{}};
   current={kind,table:chosen.table,all,files,comparison:!!comparison,preferenceKey,overviewPickerOpen:false,ids:comparison?(selection?.ids?.filter(id=>all.some(group=>group.id===id))||all.slice(0,2).map(g=>g.id)):[chosen.id],signals:comparison&&selection?(selection.signals||channelNames):channelNames,options:{...defaults,...preferences[preferenceKey]}};
   if(kam)current.options={...current.options,kam_kernel:current.options.kam_kernel??3,kam_min_angle:current.options.kam_min_angle??0,kam_max_angle:current.options.kam_max_angle??5,kam_periphery:current.options.kam_periphery??true,mode:'signal',normalisation:'none',smoothing:0,smoothing_unit:'px',brightness:1,spatial:'fit',ebsd_layout:current.options.ebsd_layout||'ipf-kam',ipf_direction:current.options.ipf_direction||'Z',kam_palette:current.options.kam_palette||'aztec',png_background:current.options.png_background||'white',low:preferences[preferenceKey]?.low??0,high:preferences[preferenceKey]?.high??5,scale_scope:preferences[preferenceKey]?.scale_scope??'all'};
   const activeChannels=selectedChannelNames(current),channelSelection=comparisonState.reconcileChannels(current.signals,current.options.denominator,activeChannels);
@@ -420,17 +420,24 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
   const wrap=el('fieldset',undefined,'eds-overlay-positions');wrap.append(el('legend','Overlays'));
   const redraw=()=>{persist();if(current.result)render(current.result)};
   for(const [key,label,fallback]of [['scale_bar_position','Scale bar','bottom-left'],...(kam?[['ipf_legend_position','IPF key','top-right'],['kam_legend_position','KAM scale','bottom-right']]:[])]){
-   const field=el('div',undefined,'eds-overlay-position'),position=el('span','Position','eds-overlay-position-label'),toggles=[];field.dataset.setting=key;
+   const field=el('div',undefined,'eds-overlay-position'),position=el('span','Position','eds-overlay-position-label'),toggles=[];let unitControls;field.dataset.setting=key;
    if(key==='scale_bar_position'){
     const visibility=el('div',undefined,'eds-control eds-scale-visibility'),scope=el('span',undefined,'signal-toggle');scope.setAttribute('role','group');scope.setAttribute('aria-label','Scale bar images');visibility.append(el('span','Scale bar'),scope);field.append(visibility);
     const selected=()=>current.options.scale_bar_overlay===false?'off':current.options.scale_bar_scope||(kam?'overview':'all');
-    for(const [value,text]of [['off','Off'],['overview','Overviews only'],['all','All images']]){const button=el('button',text);button.type='button';button.setAttribute('aria-pressed',String(selected()===value));button.onclick=()=>{current.options.scale_bar_overlay=value!=='off';if(value!=='off')current.options.scale_bar_scope=value;for(const peer of scope.children)peer.setAttribute('aria-pressed',String(peer===button));for(const position of toggles)position.disabled=value==='off';redraw()};scope.append(button)}
+    for(const [value,text]of [['off','Off'],['overview','Overviews only'],['all','All images']]){const button=el('button',text);button.type='button';button.setAttribute('aria-pressed',String(selected()===value));button.onclick=()=>{current.options.scale_bar_overlay=value!=='off';if(value!=='off')current.options.scale_bar_scope=value;for(const peer of scope.children)peer.setAttribute('aria-pressed',String(peer===button));for(const position of toggles)position.disabled=value==='off';if(unitControls)unitControls.hidden=value==='off';redraw()};scope.append(button)}
    }else field.append(el('span',label));
    field.append(position);
    for(const [axis,values,index]of [['horizontal',['left','right'],1],['vertical',['top','bottom'],0]]){
     const group=el('span',undefined,'signal-toggle');group.setAttribute('role','group');group.setAttribute('aria-label',label+' '+axis+' position');
     for(const value of values){const button=el('button',value[0].toUpperCase()+value.slice(1));button.type='button';button.setAttribute('aria-pressed',String(window.aztecOverlayPlacement.corner(current.options[key],fallback).split('-')[index]===value));button.disabled=key==='scale_bar_position'&&current.options.scale_bar_overlay===false;button.onclick=()=>{const corner=window.aztecOverlayPlacement.corner(current.options[key],fallback).split('-');corner[index]=value;current.options[key]=corner.join('-');for(const peer of group.children)peer.setAttribute('aria-pressed',String(peer===button));redraw()};toggles.push(button);group.append(button)}
     field.append(group);
+   }
+   if(key==='scale_bar_position'){
+    const units=el('div',undefined,'eds-scale-units'),mode=el('span',undefined,'signal-toggle'),fixed=el('label','Unit'),select=el('select');
+    mode.setAttribute('role','group');mode.setAttribute('aria-label','Scale bar units');
+    for(const [value,label] of [['free','Free'],['fixed','Fixed']]){const button=el('button',label);button.type='button';button.setAttribute('aria-pressed',String((current.options.scale_unit_mode||'free')===value));button.onclick=()=>{current.options.scale_unit_mode=value;for(const peer of mode.children)peer.setAttribute('aria-pressed',String(peer===button));fixed.hidden=value!=='fixed';redraw()};mode.append(button)}
+    for(const [value,label] of [['nm','nm'],['um','µm'],['mm','mm']]){const option=el('option',label);option.value=value;select.append(option)}
+    select.value=['nm','um','mm'].includes(current.options.scale_unit)?current.options.scale_unit:'um';select.setAttribute('aria-label','Fixed scale bar unit');select.onchange=()=>{current.options.scale_unit=select.value;redraw()};fixed.append(select);fixed.hidden=(current.options.scale_unit_mode||'free')!=='fixed';units.append(el('span','Units'),mode,fixed);units.hidden=current.options.scale_bar_overlay===false;unitControls=units;field.append(units);
    }
    wrap.append(field);
   }
@@ -1324,17 +1331,20 @@ window.createAztecAnalysis=({$,el,state,api,highlightRegions,setLineCrop,setLine
    const caption=cell.querySelector('.eds-map-label');if(caption)placePanelLabel(caption,{left:x,right,top:y,bottom})
    const layers=cell.querySelector('.eds-layer-legend');if(layers){layers.style.left=(x+5)+'px';layers.style.top=(y+10+(caption?.offsetHeight||24))+'px';layers.style.right=Math.max(5,box.width-right+5)+'px'}
    if(!(row?.width>0&&row.distance_unit))return;
-   const visible=right-x,bar=window.aztecScaleBar.geometry(visible,row.width*visible/width,row.distance_unit);
+   const visible=right-x,bar=window.aztecScaleBar.geometry(visible,row.width*visible/width,row.distance_unit,window.aztecScaleBar.sharedUnit(current.result?.rows,current.options));
    if(!bar||!(bottom>y))return;
    svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${box.width} ${box.height}`);svg.setAttribute('aria-label',bar.label+' scale bar');svg.dataset.length=bar.value;svg.dataset.pixels=bar.pixels;
    const add=(tag,attrs,text)=>{const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text)n.textContent=text;svg.append(n);return n};
    const position=window.aztecOverlayPlacement.corner(current.options.scale_bar_position,'bottom-left'),bounds={left:x,right,top:y,bottom},reserve=panelLabelReserve(caption);
-   const point=window.aztecScaleBar.position(bar,bounds,0,position,reserve),start=point.x,base=point.y;
+   const text=add('text',{x:0,y:0,fill:'#fff',stroke:'#000','stroke-width':2*bar.stroke,'paint-order':'stroke','stroke-linejoin':'round','font-size':bar.fontSize,'font-family':'system-ui','font-weight':700,'text-anchor':'middle'},bar.label);
+   let labelWidth=text.getComputedTextLength();
+   for(let i=0;i<40&&labelWidth<bar.pixels+2*bar.border;i++){bar.fontSize*=1.08;text.setAttribute('font-size',bar.fontSize);labelWidth=text.getComputedTextLength()}
+   const point=window.aztecScaleBar.position(bar,bounds,labelWidth,position,reserve),start=point.x,base=point.y;
    const name=cell.querySelector('.eds-overview-name');if(name&&position==='bottom-right'){name.style.left='5px';name.style.right='auto'}
-   add('rect',{x:start-bar.border,y:base-bar.border,width:bar.pixels+2*bar.border,height:bar.height+2*bar.border,fill:'#000'});
-   add('rect',{x:start,y:base,width:bar.pixels,height:bar.height,fill:'#fff'});
-   const text=add('text',{x:start+bar.pixels/2,y:base-bar.gap,fill:'#fff',stroke:'#000','stroke-width':2*bar.stroke,'paint-order':'stroke','stroke-linejoin':'round','font-size':bar.fontSize,'font-family':'system-ui','text-anchor':'middle'},bar.label);
-   const labelWidth=text.getComputedTextLength(),label=window.aztecScaleBar.position(bar,bounds,labelWidth,position,reserve);text.setAttribute('x',label.labelX+labelWidth/2);
+   const shade=add('rect',{x:point.shadeX,y:point.shadeY,width:point.shadeWidth,height:point.shadeHeight,rx:Math.max(4,visible/160),fill:'rgba(5,10,16,.78)'});
+   const border=add('rect',{x:start-bar.border,y:base-bar.border,width:bar.pixels+2*bar.border,height:bar.height+2*bar.border,fill:'#000'});
+   const fill=add('rect',{x:start,y:base,width:bar.pixels,height:bar.height,fill:'#fff'});
+   svg.insertBefore(shade,text);svg.insertBefore(border,text);svg.insertBefore(fill,text);text.setAttribute('x',point.labelX+labelWidth/2);text.setAttribute('y',point.labelY);
   };
   img.addEventListener('load',draw,{once:true});const observer=new ResizeObserver(draw);observer.observe(cell);plotObservers.push(observer);draw();return draw;
  }

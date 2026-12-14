@@ -48,8 +48,7 @@ window.aztecMapColours={
  },
  label(result){return `Relative to each map’s ${result.normalisation==='p20'?'P20':result.normalisation} (${this.black(result)?'black = minimum':'shared limits'})`}
 };
-/* Figures' nearest 1/2/5 bar at 17% of the visible field, with its standard
-   filled white rectangle, black outline and centred label proportions. */
+/* Physical scale labels and styling follow Figures' Free/Fixed and Standard rules. */
 window.aztecOverlayPlacement={
  corners:['top-left','top-right','bottom-left','bottom-right'],
  corner(value,fallback){return this.corners.includes(value)?value:fallback},
@@ -61,27 +60,48 @@ window.aztecOverlayPlacement={
  style(position,topLeft=0){return {left:position.endsWith('left')?'5px':'auto',right:position.endsWith('right')?'5px':'auto',top:position.startsWith('top')?(5+this.reserve(position,topLeft))+'px':'auto',bottom:position.startsWith('bottom')?(5+this.reserve(position,topLeft))+'px':'auto'}}
 };
 window.aztecScaleBar={
+ units:{nm:1,um:1000,mm:1000000},
  visible(options,electron,kam){return options.scale_bar_overlay!==false&&((options.scale_bar_scope||(kam?'overview':'all'))==='all'||!!electron)},
- geometry(width,fieldWidth,unit){
-  if(!(width>0&&fieldWidth>0&&Number.isFinite(width+fieldWidth)))return null;
-  const target=fieldWidth*.17,exponent=Math.floor(Math.log10(target)),candidates=[];
+ nice(value){
+  if(!(value>0&&Number.isFinite(value)))return null;
+  const exponent=Math.floor(Math.log10(value)),candidates=[];
   for(let power=exponent-1;power<=exponent+1;power++)for(const step of [1,2,5])candidates.push(step*10**power);
-  const value=candidates.reduce((best,candidate)=>Math.abs(Math.log(candidate/target))<Math.abs(Math.log(best/target))?candidate:best);
+  return candidates.reduce((best,candidate)=>Math.abs(Math.log(candidate/value))<Math.abs(Math.log(best/value))?candidate:best);
+ },
+ physical(value,unit){const factor=this.units[unit==='µm'?'um':unit];return factor&&value>0&&Number.isFinite(value)?value*factor:null},
+ number(value){return Number(value.toPrecision(12)).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:20})},
+ sharedUnit(rows,options={}){
+  if(options.scale_unit_mode==='fixed'&&this.units[options.scale_unit])return options.scale_unit;
+  const crop=new Map();
+  if(options.spatial==='crop')for(const row of rows||[])if(row.width>0&&row.height>0)crop.set(row.distance_unit,Math.min(crop.get(row.distance_unit)??Infinity,row.width,row.height));
+  const values=(rows||[]).map(row=>this.physical(this.nice((crop.get(row.distance_unit)||row.width)*.17),row.distance_unit)).filter(value=>value>0&&Number.isFinite(value));
+  if(!values.length)return null;
+  const cost=unit=>{const labels=values.map(value=>this.number(value/this.units[unit]));return [labels.reduce((sum,label)=>sum+[...label].filter(c=>/\d/.test(c)).length,0),labels.reduce((sum,label)=>sum+label.length,0)]};
+  return Object.keys(this.units).reduce((best,unit)=>{const a=cost(unit),b=cost(best);return a[0]<b[0]||a[0]===b[0]&&a[1]<b[1]?unit:best},'nm');
+ },
+ geometry(width,fieldWidth,unit,displayUnit=null){
+  if(!(width>0&&fieldWidth>0&&Number.isFinite(width+fieldWidth)))return null;
+  const value=this.nice(fieldWidth*.17),nm=this.physical(value,unit),nativeUnit=unit==='µm'?'um':unit,selected=nm&&this.units[displayUnit]?displayUnit:nativeUnit==='nm'&&value>=1000?'um':nativeUnit;
   const pixels=value/fieldWidth*width,scale=width/640;
-  return {value,pixels,label:unit==='nm'&&value>=1000?`${Number((value/1000).toPrecision(6))} µm`:`${Number(value.toPrecision(6))} ${unit}`,
-   margin:Math.max(16,Math.round(640*.035))*scale,height:Math.max(5,Math.round(640*.008))*scale,
-   fontSize:Math.max(19,Math.round(640*14/320))*scale,border:2*scale,stroke:Math.max(2,Math.floor(640/300))*scale,gap:Math.max(7,Math.round(640*.008))*scale};
+  return {value,pixels,label:`${this.number(nm?nm/this.units[selected]:value)} ${selected==='um'?'µm':selected}`,
+   margin:Math.max(16,Math.round(640*.035))*scale,height:Math.max(5,Math.round(640*.008))*1.5*scale,
+   fontSize:Math.max(24,Math.round(640*14/320)*1.3)*scale,border:2*scale,stroke:Math.max(2,Math.floor(640/300))*scale,gap:Math.max(7,Math.round(640*.008))*scale,padding:Math.max(6,640*7/320)*scale};
  },
  position(bar,bounds,labelWidth,position='bottom-left',topLeft=0){
   position=window.aztecOverlayPlacement.corner(position,'bottom-left');
-  const x=position.endsWith('right')?bounds.right-bar.margin-bar.pixels:bounds.left+bar.margin;
-  const y=position.startsWith('top')?bounds.top+bar.margin+bar.fontSize+bar.gap+window.aztecOverlayPlacement.reserve(position,topLeft):bounds.bottom-bar.margin-bar.height-window.aztecOverlayPlacement.reserve(position,topLeft);
-  return {x,y,labelX:Math.max(bounds.left+bar.margin,Math.min(x+(bar.pixels-labelWidth)/2,bounds.right-bar.margin-labelWidth)),labelY:y-bar.gap};
+  const contentWidth=Math.max(bar.pixels,labelWidth),contentLeft=position.endsWith('right')?bounds.right-bar.margin-contentWidth:bounds.left+bar.margin;
+  const x=contentLeft+(contentWidth-bar.pixels)/2;
+  const y=position.startsWith('top')?bounds.top+bar.margin+bar.fontSize+bar.gap+bar.padding+window.aztecOverlayPlacement.reserve(position,topLeft):bounds.bottom-bar.margin-bar.height-bar.padding-window.aztecOverlayPlacement.reserve(position,topLeft);
+  const labelX=contentLeft+(contentWidth-labelWidth)/2,labelY=y-bar.gap;
+  return {x,y,labelX,labelY,shadeX:contentLeft-bar.padding,shadeY:labelY-bar.fontSize-bar.padding,shadeWidth:contentWidth+2*bar.padding,shadeHeight:bar.fontSize+bar.gap+bar.height+2*bar.padding};
  },
  draw(ctx,left,bottom,width,fieldWidth,unit,placement={}){
-  const bar=this.geometry(width,fieldWidth,unit);if(!bar)return;
-  ctx.save();ctx.font=`${bar.fontSize}px system-ui`;
-  const {x,y,labelX,labelY}=this.position(bar,{left,right:left+width,top:placement.top||0,bottom},ctx.measureText(bar.label).width,placement.position,placement.topLeft);
+  const bar=this.geometry(width,fieldWidth,unit,placement.displayUnit);if(!bar)return;
+  ctx.save();ctx.font=`700 ${bar.fontSize}px system-ui`;
+  let labelWidth=ctx.measureText(bar.label).width;
+  for(let i=0;i<40&&labelWidth<bar.pixels+2*bar.border;i++){bar.fontSize*=1.08;ctx.font=`700 ${bar.fontSize}px system-ui`;labelWidth=ctx.measureText(bar.label).width}
+  const {x,y,labelX,labelY,shadeX,shadeY,shadeWidth,shadeHeight}=this.position(bar,{left,right:left+width,top:placement.top||0,bottom},labelWidth,placement.position,placement.topLeft);
+  ctx.fillStyle='rgba(5,10,16,.78)';ctx.beginPath();ctx.roundRect(shadeX,shadeY,shadeWidth,shadeHeight,Math.max(4,width/160));ctx.fill();
   ctx.fillStyle='#000';ctx.fillRect(x-bar.border,y-bar.border,bar.pixels+2*bar.border,bar.height+2*bar.border);
   ctx.fillStyle='#fff';ctx.fillRect(x,y,bar.pixels,bar.height);
   ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.strokeStyle='#000';ctx.lineJoin='round';ctx.lineWidth=2*bar.stroke;
@@ -155,6 +175,7 @@ window.aztecExport=(()=>{
   const [out,ctx]=canvas(Math.ceil(mapWidth*exportScale),Math.ceil(mapHeight*exportScale),theme);ctx.scale(exportScale,exportScale);
   const sizes=new Map(),minimum=new Map();
   for(const r of result.rows)if(r.width&&r.height){sizes.set(r.distance_unit,Math.max(sizes.get(r.distance_unit)||0,r.width));minimum.set(r.distance_unit,Math.min(minimum.get(r.distance_unit)||Infinity,r.width,r.height))}
+  const displayUnit=window.aztecScaleBar.sharedUnit(result.rows,options);
   for(const [j,row] of result.rows.entries())for(const [i,column] of columns.entries()){
    const [displayRow,displayColumn]=layout.position(j,i),x=margin+displayColumn*(tileSize+gap),y=margin+displayRow*(tileHeight+gap),tile=window.aztecMapLayout.tile(row,column);
    const overview=column.electron?window.aztecMapLayout.overview(row,column):null;
@@ -177,7 +198,7 @@ window.aztecExport=(()=>{
     const labelBounds={left:start,right:end,top:Math.max(y,top),bottom};
     if(showLabel)badge(ctx,label,0,0,Math.min(tileSize,w)-10,labelColour?labelInk(labelColour):'#fff',18,labelColour,{bounds:labelBounds,position:labelPosition});
     const reserve=showLabel?{position:labelPosition,height:Number(ctx.font.match(/([\d.]+)px/)[1])+17}:0,placement=window.aztecOverlayPlacement,bounds={left:x,right:x+tileSize,top:Math.max(y,top),bottom};
-    if(window.aztecScaleBar.visible(options,column.electron,result.kam))window.aztecScaleBar.draw(ctx,start,bottom,end-start,row.width*(end-start)/w,row.distance_unit,{position:options.scale_bar_position,top:Math.max(y,top),topLeft:reserve});
+    if(window.aztecScaleBar.visible(options,column.electron,result.kam))window.aztecScaleBar.draw(ctx,start,bottom,end-start,row.width*(end-start)/w,row.distance_unit,{position:options.scale_bar_position,top:Math.max(y,top),topLeft:reserve,displayUnit});
     if(result.kam&&column.channel==='KAM'&&tile.image_limits){if(kamLegends.has(row.acquisition))kamLegend(ctx,bounds,tile.image_limits,result.kam_colour_stops,placement.corner(options.kam_legend_position,'bottom-right'),reserve);}
     else if(!column.electron&&options.show_colour_scale!==false&&(result.scale_scope!=='all'||result.normalisation==='none')){const limits=tile[column.ratio?'ratio_image_limits':'image_limits'];if(limits)valueLegend(ctx,labelBounds,limits,reserve)}
     if(column.channel==='IPF'&&ipfLegends.has(row.acquisition)){
