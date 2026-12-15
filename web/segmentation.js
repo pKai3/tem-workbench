@@ -496,6 +496,30 @@
  }
  function previewCrop(){if(!preparedSource)return;const values=$('crop').value.trim()?$('crop').value.split(/[\s,]+/).map(Number):preparedSource.roi,[x,y,w,h]=values,source=preparedSource.inspection,box=$('preparation-crop');const valid=values.length===4&&values.every(Number.isFinite)&&x>=0&&y>=0&&w>=2&&h>=2&&x+w<=source.width&&y+h<=source.height;box.hidden=!valid;if(valid){box.style.left=100*x/source.width+'%';box.style.top=100*y/source.height+'%';box.style.width=100*w/source.width+'%';box.style.height=100*h/source.height+'%'}}
  $('prepare-source').onchange=prepareSource;$('source-image').onchange=()=>{if($('prepare-source').checked)prepareSource();else resetPreparation()};$('crop').oninput=previewCrop;
+ async function adjustSourceCrop(){
+  const entered=$('crop').value.split(/[\s,]+/).map(Number);
+  if(!preparedSource){$('prepare-source').checked=true;await prepareSource();if(preparedSource&&SegmentationCrop.valid?.(entered,preparedSource.inspection.width,preparedSource.inspection.height))$('crop').value=entered.join(', ')}
+  if(!preparedSource)throw new Error('The source could not be prepared. Check the image error above.');
+  const source=preparedSource,roi=await SegmentationCrop.open({preview:source.preview,width:source.inspection.width,height:source.inspection.height,roi:$('crop').value.split(/[\s,]+/).map(Number),suggested:source.roi,name:source.inspection.name});
+  if(roi&&preparedSource===source){$('crop').value=roi.join(', ');previewCrop()}
+ }
+ $('adjust-source-crop').onclick=guarded(adjustSourceCrop);
+ async function openSourceImage(id,existing=null){
+  resetPreparation();$('crop').value='';$('study-name').value=existing?.name||'';
+  $('new-study-group').value=existing?.study_group||studyName();$('new-sample').value=existing?.sample||$('sample').value;
+  $('new-condition').value=existing?.condition||$('condition').value;$('new-field').value=existing?.field_label||'';
+  $('new-classes').value=(draft?.classes||['Class 1','Class 2']).join(', ');
+  $('create-study').textContent=existing?'Save as new image':'Create';
+  if(!$('create-dialog').open)$('create-dialog').showModal();
+  samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource();
+  if(existing&&preparedSource&&$('source-image').value===id){
+   if(existing.source?.roi){$('crop').value=existing.source.roi.join(', ');previewCrop()}
+   const cal=existing.calibration;
+   if(cal&&cal.pixel_width===cal.pixel_height){const factor={nm:1,um:1000,'µm':1000,mm:1e6}[cal.unit];$('preparation-units').value=factor?'nm':'pixel';$('preparation-scale').value=factor?cal.pixel_width*factor:1;$('preparation-scale-label').hidden=!factor}
+   $('preparation-summary').textContent+=' Saving a changed crop creates a new image; the current image, strokes and results are kept.';
+   await adjustSourceCrop();
+  }
+ }
  $('preparation-units').onchange=()=>{$('preparation-scale-label').hidden=$('preparation-units').value==='pixel'};
  function classifierDisplayName(ref){
   const workflow=currentWorkflow();if(workflow?.mode!=='basic')return modelUI.name(ref);
@@ -534,7 +558,13 @@
  function requireFiji(){if(!config.runtime.setup_required)return false;$('setup-reason').textContent=config.runtime.available?'Fiji was found, but Trainable Weka Segmentation was not detected. Install or update that plugin in Fiji, then check again.':'Fiji is needed to train models and open its editor. Install Fiji to enable these actions; saved comparisons remain available.';$('setup-status').textContent='';$('setup-dialog').showModal();return true}
  $('setup-configure').onclick=()=>{$('setup-dialog').close();$('runtime-open').click()};
  $('setup-check').onclick=guarded(async()=>{await api('detect');await refresh();if(!config.runtime.setup_required)$('setup-dialog').close();else $('setup-status').textContent='Fiji with Trainable Weka Segmentation is still unavailable. Select its installed executable, or finish installation.'});
- const detailsUI=SegmentationDetails.mount({host:$('field-source-details'),api:projectApi,onRecrop:async()=>{$('field-dialog').close();await imageImporter.open('single')}});
+ const detailsUI=SegmentationDetails.mount({host:$('field-source-details'),api:projectApi,onRecrop:guarded(async()=>{
+  const current=detail?.study;if(!current)return;await flush();
+  const catalog=await api('images',{project:sourceProject()});sourceImages=catalog.images;populate();
+  const source=sourceImages.find(row=>row.path===current.source?.path)||sourceImages.find(row=>row.id===current.source?.id);
+  if(!source)throw new Error('The original source is unavailable. Reconnect its folder in Project settings before changing the crop.');
+  $('field-dialog').close();await openSourceImage(source.id,current);
+ })});
  $('field-details').onclick=()=>{if(!detail)return;$('field-error').textContent='';$('field-study-group').value=detail.study.study_group||'';$('field-condition').value=conditionName(detail.study);$('field-sample').value=detail.study.sample||'';samplePickers['field-sample'].refresh();$('field-label').value=detail.study.field_label||detail.study.name;$('field-dialog').showModal();detailsUI.open(detail.study)};
  $('field-form').onsubmit=guarded(async e=>{e.preventDefault();await api('organize',{study:sid,study_group:$('field-study-group').value,sample:$('field-sample').value,condition:$('field-condition').value,field_label:$('field-label').value,...detailsUI.values()});$('field-dialog').close();await refresh();await loadStudy(sid)});
  $('runtime-open').onclick=()=>{for(const k of ['executable','memory_gb','threads'])$(k).value=config.runtime[k];$('runtime-info').textContent=config.runtime.weka_plugin||'Choose a Fiji installation with Trainable Weka Segmentation.';$('runtime-dialog').showModal()};
@@ -542,7 +572,7 @@
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:sourceProject()||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
- imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:async id=>{resetPreparation();$('crop').value='';if(!$('create-dialog').open){$('new-study-group').value=studyName();$('new-sample').value=$('sample').value;$('new-condition').value=$('condition').value;$('create-dialog').showModal()}samplePickers['new-sample'].refresh();$('source-image').value=id;$('prepare-source').checked=true;await prepareSource()},refresh,openImported:async id=>{if(await loadStudy(id))setMode('import')},fail});
+ imageImporter=SegmentationImport.mount({api,context:()=>({images:config.studies,project:sourceProject(),basic:currentWorkflow()?.mode==='basic',study_group:studyName(),condition:$('condition').value||'',sample:$('sample').value||detail?.study.sample||'',classes:draft?.classes}),onCatalog:data=>{sourceImages=data.images;populate()},onPick:id=>openSourceImage(id),refresh,openImported:async id=>{if(await loadStudy(id))setMode('import')},fail});
  modelUI=SegmentationModels.mount({state:()=>({config,sid,detail,draft,dirty}),flush,api,refresh,openImage:loadStudy,requireFiji,fail,settings:()=>{$('training-settings').showPopover()}});
  basicUI=SegmentationBasic.mount({context:()=>({config:draft&&(dirty||draft.revision!==config.image_status?.[sid]?.training?.revision)?{...config,image_status:{...config.image_status,[sid]:{...config.image_status[sid],training:{...config.image_status[sid]?.training,strokes:draft.strokes.length,classes:draft.classes,counts:draft.classes.map((_,i)=>draft.strokes.filter(s=>s.class_index===i).length),settings:draft.settings,stroke_signature:'unsaved',pending:true}}}}:config,sid,draft,selection:selectedStudy(),workflow:currentWorkflow(),images:basicImages(),mode:workspaceMode}),api,projectApi,flush,refresh,openImage:loadStudy,removeImage,setMode,models:()=>modelUI,requireFiji,fail});
  outputUI=SegmentationOutput.mount({host:$('output-grid-panel'),context:()=>({config,workflow:currentWorkflow()||{...selectedStudy(),mode:'basic'},images:basicImages(),mode:workspaceMode}),api,fail,getCut:(image,version,phase)=>resultCuts[image+':'+version+':'+phase],setCut:(image,version,phase,cut)=>{resultCuts[image+':'+version+':'+phase]=cut;try{localStorage.setItem('tem-segmentation-cutoffs',JSON.stringify(resultCuts))}catch{}}});

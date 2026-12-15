@@ -27,7 +27,7 @@ from tem_workbench.storage.preview_files import sidecar_path
 from tem_workbench.figures import dm4_source, instrument_metadata
 
 EXTENSIONS = {'.dm4', '.tif', '.tiff', '.png', '.jpg', '.jpeg'}
-INSPECTION_VERSION = 13
+INSPECTION_VERSION = 14
 WINDOWS_OCR = RESOURCES / 'tesseract-windows-x64'
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
@@ -48,6 +48,25 @@ def _source(path):
 
 def _open_image(source, dm_reader=None):
     return dm4_source.image(source, dm_reader) if source.suffix.lower() == '.dm4' else Image.open(source)
+
+
+def _display_image(original):
+    """Convert high-depth grayscale to display pixels without clipping at 255.
+
+    Normalize before resizing, footer inspection and RGB conversion. Source
+    pixels and metadata remain untouched; Segmentation reads the native data.
+    """
+    image = ImageOps.exif_transpose(original)
+    if image.mode in ('I', 'F', 'I;16', 'I;16B', 'I;16L', 'I;16N'):
+        pixels = np.asarray(image)
+        if not np.isfinite(pixels).all():
+            raise ValueError('Choose an image with finite pixel values.')
+        low, high = np.percentile(pixels, [.1, 99.9])
+        if high <= low:
+            high = low + 1
+        image = Image.fromarray(np.clip((pixels.astype(np.float64) - low) *
+                                       255 / (high - low), 0, 255).astype(np.uint8))
+    return image
 
 
 def _source_sidecar(path, source):
@@ -104,7 +123,7 @@ def thumbnail(path, size=512):
     with Image.open(source) as original:
         if original.width * original.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image exceeds the supported panel size.')
-        image = ImageOps.exif_transpose(original)
+        image = _display_image(original)
         image.thumbnail((size, size), Image.Resampling.LANCZOS)
         stream = BytesIO()
         image.convert('RGB').save(stream, format='PNG')
@@ -522,7 +541,7 @@ def inspect_image(path, *, dm_reader=None):
     with source.open('rb') as source_file, Image.open(source_file) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
-        image = ImageOps.exif_transpose(raw)
+        image = _display_image(raw)
         width, height = image.size
         description = raw.tag_v2.get(270) if hasattr(raw, 'tag_v2') else raw.info.get('description')
         sidecar = source.with_suffix('.txt')
@@ -531,6 +550,9 @@ def inspect_image(path, *, dm_reader=None):
             data = sidecar.read_bytes()
             sidecar_text = data.decode('utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig', errors='replace')
         recorded = instrument_metadata.read(description, sidecar_text, source, width, height)
+        if hasattr(raw, 'tag_v2'):
+            native = instrument_metadata.read_tescan(raw.tag_v2, width, height)
+            recorded = {**recorded, **native, 'metadata': {**recorded['metadata'], **native['metadata']}}
         if raw.getexif().get(274, 1) != 1:
             recorded = {'metadata': recorded['metadata']}
         footer, bar = _footer_and_bar(image, recorded.get('content_height'))
@@ -598,7 +620,7 @@ def original_preview(path, *, dm_reader=None):
     with _open_image(source, dm_reader) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
-        image = ImageOps.exif_transpose(raw).convert('RGB')
+        image = _display_image(raw).convert('RGB')
     image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     stream = BytesIO()
     image.save(stream, format='PNG')
@@ -611,7 +633,7 @@ def footer_preview(path, content_height, *, dm_reader=None):
     with _open_image(source, dm_reader) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
-        image = ImageOps.exif_transpose(raw)
+        image = _display_image(raw)
         row = int(content_height)
         if not 1 <= row < image.height:
             raise ValueError('No footer rows are trimmed at this crop boundary.')
@@ -1047,7 +1069,7 @@ def _sampled_png_bytes_per_pixel(path, digest, content_height, crop_metadata, as
     with _open_image(source, dm_reader) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
-        image = ImageOps.exif_transpose(raw).convert('RGB')
+        image = _display_image(raw).convert('RGB')
     if not 1 <= content_height <= image.height:
         raise ValueError('Invalid saved image-field boundary. Replace this panel.')
     image = image.crop((0, 0, image.width, content_height if crop_metadata else image.height))
@@ -1165,7 +1187,7 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
     with _open_image(source, dm_reader) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
-        image = ImageOps.exif_transpose(raw).convert('RGB')
+        image = _display_image(raw).convert('RGB')
     scale_mode = slot.get('scale_mode', 'replace')
     if scale_mode not in ('replace', 'metadata', 'keep'):
         raise ValueError('Choose a supported scale display mode.')

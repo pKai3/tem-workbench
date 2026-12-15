@@ -145,7 +145,14 @@
     const cond=node('input');cond.value=row.condition;cond.setAttribute('aria-label','Condition for '+row.name);cond.disabled=busy||row.done;cond.oninput=()=>{row.condition=cond.value;row.conditionEdited=true};condition.append(cond);
     if(row.suggestion){const source=node('small',(row.conditionEdited?'Manually edited · ':row.suggestion.conflict?'Conflicting magnifications — review: ':'')+row.suggestion.evidence);if(row.suggestion.conflict)source.className='seg-condition-conflict';condition.append(source)}
     row.crop=node('input');row.crop.value=(row.roi||[]).join(', ');row.crop.setAttribute('aria-label','Crop for '+row.name);row.crop.disabled=busy||row.done;row.crop.oninput=()=>row.roi=cropValue(row);crop.append(row.crop);
-    if(row.prepared){const p=row.prepared.inspection;crop.append(node('small',p.width+' × '+p.height+' px · '+(p.footer_detected?'footer detected':'no footer detected')))}
+    if(row.prepared){const p=row.prepared.inspection;crop.append(node('small',p.width+' × '+p.height+' px · '+(p.footer_detected?'footer detected':'no footer detected')));
+     const adjust=node('button','Adjust crop…');adjust.type='button';adjust.disabled=busy||Boolean(row.done);adjust.setAttribute('aria-label','Adjust crop for '+row.name);
+     adjust.onclick=guard(async()=>{adjust.disabled=true;adjust.textContent='Loading crop…';try{
+      if(!row.prepared.preview){const fresh=await api('prepare',{file_id:row.id});if(fresh.inspection.sha256!==p.sha256)throw new Error('This source changed. Review the import again.');row.prepared.preview=fresh.preview}
+      const roi=await SegmentationCrop.open({preview:row.prepared.preview,width:p.width,height:p.height,roi:row.roi,suggested:row.prepared.roi,name:row.name});
+      if(roi&&review.includes(row)){row.roi=roi;previewRows()}
+     }finally{adjust.disabled=false;adjust.textContent='Adjust crop…'}});crop.append(adjust);
+    }
     const unit=node('select');options(unit,[['pixel','Pixels'],['nm','nm / pixel']],row.unit||'pixel');unit.disabled=busy||row.done;unit.setAttribute('aria-label','Calibration units for '+row.name);
     const number=node('input');number.type='number';number.min='0';number.step='any';number.value=row.scale||'';number.hidden=unit.value==='pixel';number.disabled=busy||row.done;number.setAttribute('aria-label','Pixel size for '+row.name);number.oninput=()=>row.scale=Number(number.value);unit.onchange=()=>{row.unit=unit.value;number.hidden=unit.value==='pixel'};scale.append(unit,number);
     status.textContent=row.done?(row.existing?'Already imported':'Imported'):row.error||(row.prepared?(row.prepared.calibration_basis||'Uncalibrated pixels'):(busy?'Preparing…':'Not prepared'));if(row.error)status.className='seg-import-row-error';

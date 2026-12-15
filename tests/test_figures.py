@@ -27,6 +27,42 @@ class FiguresTests(unittest.TestCase):
         draw.rectangle((210, 266, 249, 273), fill=255)
         image.save(self.path)
 
+    def test_high_depth_grayscale_previews_inspection_and_rendering(self):
+        # A 16-bit SEM with every value above 255 used to fail thumbnail resize
+        # and turn white in previews/footer detection through convert('RGB').
+        pixels = np.tile(np.linspace(16000, 48000, 400, dtype=np.uint16), (300, 1))
+        pixels[260:] = 12000
+        pixels[266:274, 210:250] = 60000
+        Image.fromarray(pixels).save(self.path)
+        before = self.path.read_bytes()
+        with patch.object(creator, '_footer_ocr', return_value=('', None, '')):
+            found = creator.inspect_image(self.path)
+        self.assertEqual(found['content_height'], 260)
+        self.assertEqual(found['bar_px'], 40)
+        thumbnail = creator.thumbnail(self.path, size=200)
+        original = base64.b64decode(creator.original_preview(self.path).split(',')[1])
+        footer = creator.footer_preview(self.path, 260)
+        for encoded in (thumbnail, original, footer):
+            with Image.open(BytesIO(encoded)) as image:
+                self.assertEqual(image.mode, 'RGB')
+                low, high = image.convert('L').getextrema()
+                self.assertGreater(high-low, 100)
+        panel = creator._panel({**found, 'scale_mode':'keep'}, 400, 4/3,
+                              strict=False, figure_scale_bar_overlay=False)
+        self.assertGreater(np.asarray(panel).std(), 20)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_high_depth_display_is_finite_and_preserves_ordinary_images(self):
+        for dtype in ('>u2', 'int32', 'float32'):
+            pixels = np.linspace(1000, 20000, 100).reshape(10,10).astype(dtype)
+            displayed = np.asarray(creator._display_image(Image.fromarray(pixels)))
+            self.assertEqual(displayed.dtype, np.uint8)
+            self.assertEqual((displayed.min(), displayed.max()), (0,255))
+        ordinary = np.arange(100,dtype=np.uint8).reshape(10,10)
+        np.testing.assert_array_equal(creator._display_image(Image.fromarray(ordinary)),ordinary)
+        with self.assertRaisesRegex(ValueError, 'finite'):
+            creator._display_image(Image.fromarray(np.array([[1,np.nan]],dtype=np.float32)))
+
     def test_footer_and_bar_come_from_pixels_not_sidecar_width(self):
         self.assertNotEqual(bytes(creator._font(28).getmask('µ')), bytes(creator._font(28).getmask('□')))
         self.path.with_suffix('.txt').write_text('$$SM_MICRON_BAR 85\n$$SM_MICRON_MARKER 500nm\n')

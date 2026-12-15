@@ -9,6 +9,66 @@ from datetime import datetime
 import math
 from pathlib import Path
 import re
+import struct
+
+
+def read_tescan(tags, width, height):
+    """Read TESCAN's embedded, length-delimited TIFF tag 50431 records.
+
+    Geometry is recorded in metres. Ignore the binary thumbnail (type 1);
+    general acquisition and SEM settings are text records (types 2 and 3).
+    """
+    empty = {'metadata': {}}
+    blob = tags.get(50431)
+    if not str(tags.get(271, '')).upper().startswith('TESCAN') or not isinstance(blob, bytes):
+        return empty
+    if len(blob) > 16 * 1024 * 1024:
+        return empty
+    offset, records = 0, {}
+    while offset + 6 <= len(blob):
+        size, kind = struct.unpack_from('<IH', blob, offset)
+        end = offset + 4 + size
+        if size < 2 or end > len(blob):
+            return empty
+        if kind == 0:
+            if size != 2 or end != len(blob):
+                return empty
+            break
+        if kind in (2, 3):
+            try:
+                text = blob[offset + 6:end].rstrip(b'\0').decode('utf-8')
+            except UnicodeDecodeError:
+                return empty
+            records[kind] = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+        offset = end
+    else:
+        return empty
+    general, sem = records.get(2, {}), records.get(3, {})
+    result = {'metadata': {}}
+    origin = 'TIFF TESCAN metadata'
+    strip = general.get('ImageStripSize', '')
+    if re.fullmatch(r'\d+', strip) and 0 <= int(strip) < height:
+        result.update(content_height=height-int(strip), content_height_source=origin+' ImageStripSize')
+    x, y = (_positive(general.get(key)) for key in ('PixelSizeX', 'PixelSizeY'))
+    if x and y and math.isfinite(x*1e9) and math.isclose(x, y, rel_tol=1e-5):
+        result.update(pixel_size_nm=x*1e9, pixel_size_source=origin+' PixelSizeX/Y (m/px)')
+    for key, raw, factor, unit in (
+        ('magnification', general.get('Magnification'), 1, '×'),
+        ('voltage_kv', sem.get('AcceleratorVoltage') or sem.get('HV'), .001, 'kV'),
+        ('working_distance', sem.get('WD'), 1000, 'mm'),
+        ('probe', sem.get('PredictedBeamCurrent'), 1e12, 'pA'),
+    ):
+        value = _positive(raw)
+        if value and math.isfinite(value*factor):
+            result['metadata'][key] = dict(value=value*factor, unit=unit, source=origin)
+            if key == 'probe':
+                result['metadata'][key]['kind'] = 'current'
+    try:
+        acquired = datetime.strptime(general.get('Date', ''), '%Y-%m-%d').date().isoformat()
+        result['metadata']['acquisition_date'] = dict(value=acquired, source=origin)
+    except ValueError:
+        pass
+    return result
 
 
 def _fields(text):

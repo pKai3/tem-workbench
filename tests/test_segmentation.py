@@ -465,6 +465,31 @@ class SegmentationTests(unittest.TestCase):
         source.write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'source changed'):service.create(body)
 
+    def test_manual_crop_of_high_depth_image_without_detectable_footer(self):
+        source = self.root / 'other-sem.tif'
+        pixels = (np.arange(120*160).reshape(120,160) + 12000).astype(np.uint16)
+        Image.fromarray(pixels).save(source)
+        before = source.read_bytes()
+        def uncalibrated(_): raise ValueError('Calibrate first')
+        engine = SimpleNamespace(files={'image':source}, file_rows={'image':{}}, dm_reader=None,
+            allowed_path=lambda path:Path(path).resolve()==source.resolve(), load=uncalibrated,
+            output_for=lambda _:self.root)
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=engine,lock=threading.RLock()))
+        self.addCleanup(service.close)
+        with patch('tem_workbench.figures.creator._footer_and_bar',return_value=(120,None)):
+            prepared=service.prepare({'file_id':'image'})
+        self.assertFalse(prepared['inspection']['footer_detected'])
+        self.assertEqual(prepared['roi'],[0,0,160,120])
+        body=dict(file_id='image',preparation_token=prepared['token'],roi=[7,9,71,83],
+                  calibration={'pixel_width':1,'pixel_height':1,'unit':'pixel'})
+        study=service.create(body)
+        with Image.open(service.store.folder(study['id'])/'source.tif') as crop:
+            np.testing.assert_array_equal(np.asarray(crop),pixels[9:92,7:78])
+        other=service.create({**body,'roi':[0,0,160,120]})
+        self.assertNotEqual(other['id'],study['id'])
+        self.assertEqual(service.store.study(study['id'])['source']['roi'],[7,9,71,83])
+        self.assertEqual(source.read_bytes(),before)
+
     def test_folder_plan_respects_scope_and_groups_immediate_subfolders(self):
         from tem_workbench.figures.creator import list_images
         root=(self.root/'sources').resolve();root.mkdir()
