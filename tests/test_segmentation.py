@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 from tem_workbench.segmentation.store import Store, settings, atomic_json, annotations, validate_calibration, signature
-from tem_workbench.segmentation.service import Segmentation
+from tem_workbench.segmentation.service import Segmentation, fiji_failure
 from tem_workbench.segmentation.classifiers import Classifiers, group_path
 
 
@@ -187,6 +187,59 @@ class SegmentationTests(unittest.TestCase):
         atomic_json(folder/'job.json',dict(id='job',study=self.sid,action='train',state='running'))
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertEqual(service.jobs['job']['state'],'interrupted')
+
+    def test_runtime_reports_worker_memory_failure_before_secondary_null_pointer(self):
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.store.index['runtime'] = {'memory_gb': 16}
+        job = dict(id='memory-failure', study=self.sid, action='train', state='queued',
+                   runtime={'executable':'fiji', 'memory_gb':8, 'threads':2})
+        service.jobs[job['id']] = job
+        folder = service.root/job['id']
+        secondary = 'java.lang.NullPointerException: classifiedSlices[i] is null'
+        atomic_json(folder/'output'/'result.json', {'ok':False, 'error':secondary})
+        # The original error crosses a read boundary and is far outside the log tail.
+        log = 'x'*65526 + '\njava.lang.OutOfMemoryError: Java heap space\n' + ('stack trace\n'*7000) + secondary
+        before = (self.store.folder(self.sid)/'draft.json').read_bytes()
+        def launch(*args, **kwargs):
+            kwargs['stdout'].write(log); kwargs['stdout'].flush()
+            return SimpleNamespace(pid=123, poll=lambda:0, wait=lambda:0)
+        with patch('tem_workbench.segmentation.service.subprocess.Popen', side_effect=launch):
+            service._work()
+        self.assertEqual(job['state'], 'failed')
+        self.assertEqual(job['stage'], 'Out of memory')
+        self.assertEqual(job['error_code'], 'out_of_memory')
+        self.assertIn('RAM limit of 8 GB', job['error'])
+        self.assertIn('Fiji settings → Memory limit (GB)', job['error'])
+        self.assertNotIn('NullPointerException', job['error'])
+        self.assertEqual((folder/'fiji.log').read_text(), log)
+        self.assertEqual(json.loads((folder/'output'/'result.json').read_text())['error'], secondary)
+        self.assertEqual(json.loads((folder/'job.json').read_text())['error'], job['error'])
+        self.assertEqual((self.store.folder(self.sid)/'draft.json').read_bytes(), before)
+        self.assertEqual(self.store.study(self.sid)['versions'], [])
+
+    def test_memory_diagnosis_requires_explicit_evidence_and_handles_missing_log(self):
+        path = self.root/'missing.log'
+        secondary = 'java.lang.NullPointerException: classifiedSlices[i] is null'
+        self.assertEqual(fiji_failure(secondary, path, 8), (secondary, None))
+        error, code = fiji_failure('java.lang.OutOfMemoryError: GC overhead limit exceeded', path, 16)
+        self.assertEqual(code, 'out_of_memory')
+        self.assertIn('RAM limit of 16 GB', error)
+        path.write_text('Unsupported image type\n')
+        self.assertEqual(fiji_failure('Cannot open input image', path, 8), ('Cannot open input image', None))
+        self.assertEqual(fiji_failure(None, path), ('Fiji stopped without completing the job. Unsupported image type\n', None))
+
+    def test_restart_clarifies_saved_memory_failure_without_retrying(self):
+        folder = self.root/'.tem-segmentation-runtime'/'old-failure'
+        atomic_json(folder/'job.json', dict(id='old-failure', study=self.sid, action='train', state='failed',
+                    stage='Failed', error='java.lang.NullPointerException', runtime={'memory_gb':8}))
+        (folder/'fiji.log').write_text('Exception in thread "Thread-2" java.lang.OutOfMemoryError: Java heap space\n')
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual(service.jobs['old-failure']['state'], 'failed')
+        self.assertEqual(service.jobs['old-failure']['error_code'], 'out_of_memory')
+        self.assertIsNone(service.thread)
+        saved = (folder/'job.json').read_bytes()
+        Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        self.assertEqual((folder/'job.json').read_bytes(), saved)
 
     def test_sample_fields_keep_independent_drafts_and_models(self):
         first=self.checkpoint()

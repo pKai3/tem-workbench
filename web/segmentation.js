@@ -339,7 +339,8 @@
   if(presentation.busy){const spinner=document.createElement('span');spinner.className='fft-spinner';spinner.setAttribute('aria-hidden','true');row.append(spinner)}
   if(presentation.active){const cancel=document.createElement('button');cancel.textContent=job.action==='gui'?'Stop Fiji':'Cancel';cancel.onclick=guarded(async()=>{await api('cancel',{job:job.id});await refresh()});row.append(cancel)}
   if(presentation.active){const progress=document.createElement('progress');progress.max=1;if(presentation.value!==null)progress.value=presentation.value;progress.setAttribute('aria-label',job.label+' · '+presentation.stage);progress.setAttribute('aria-valuetext',job.state==='running'?'Working; Fiji has not reported a percentage':job.state);row.append(progress)}
-  if(job.error){const error=document.createElement('pre');error.textContent=job.error;row.append(error)}return row;
+  if(job.error){const error=document.createElement('pre');error.textContent=job.error;row.append(error)}
+  if(job.error_code==='out_of_memory'){const settings=document.createElement('button');settings.textContent='Fiji RAM settings…';settings.onclick=()=>{if($('fiji-history').open)$('fiji-history').close();progressPinned=false;progressDetails(false);$('runtime-open').click();$('memory_gb').focus()};row.append(settings)}return row;
  }
  function renderJobs(){
   const jobs=config.jobs.slice().sort((a,b)=>b.created_at-a.created_at),active=jobs.filter(job=>jobPresentation(job).active).sort((a,b)=>Number(a.state==='queued')-Number(b.state==='queued')||a.created_at-b.created_at);

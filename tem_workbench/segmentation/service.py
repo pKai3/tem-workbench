@@ -30,6 +30,32 @@ from .artifacts import Artifacts, MAX_CLASSIFIER_BYTES, ref_key
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
 
+def fiji_failure(error, log_path, memory_gb=None):
+    """Prefer an explicit JVM memory failure over a later bridge exception.
+
+    Weka worker threads can run out of heap before applyClassifier raises a
+    secondary NullPointerException. Scan the complete log in bounded chunks;
+    the original exception may precede a long final stack trace.
+    """
+    marker = re.compile(r'\b(?:java\.lang\.)?OutOfMemoryError\b')
+    exhausted = bool(marker.search(error or ''))
+    tail = ''
+    try:
+        with log_path.open(encoding='utf-8', errors='replace') as stream:
+            while chunk := stream.read(65536):
+                text = tail + chunk
+                exhausted = exhausted or bool(marker.search(text))
+                tail = text[-3500:]
+    except OSError:
+        pass
+    if exhausted:
+        limit = f' This job used a RAM limit of {memory_gb} GB.' if memory_gb is not None else ''
+        return ('Fiji ran out of memory.' + limit +
+                ' Open Fiji settings → Memory limit (GB), increase the limit if your computer has enough free RAM, then retry.',
+                'out_of_memory')
+    return error or 'Fiji stopped without completing the job. ' + tail, None
+
+
 class Segmentation:
     def __init__(self, app):
         self.app = app
@@ -56,6 +82,11 @@ class Segmentation:
                 if job['state'] in ('queued', 'running', 'editing'):
                     job.update(state='interrupted', error='Workbench stopped. Completed checkpoints are preserved; retry this job explicitly.')
                     atomic_json(p, job)
+                elif job['state'] == 'failed' and not job.get('error_code'):
+                    message, code = fiji_failure(job.get('error'), p.with_name('fiji.log'), job.get('runtime', {}).get('memory_gb'))
+                    if code:
+                        job.update(error=message, error_code=code, stage='Out of memory')
+                        atomic_json(p, job)
                 self.jobs[job['id']] = job
                 self._recover_gui(job)
         self.classifiers.ensure_condition_defaults()
@@ -667,7 +698,7 @@ class Segmentation:
                 self._run(job)
             except Exception as exc:
                 job.update(state='cancelled' if job.get('cancel') else 'failed',
-                           stage='Cancelled' if job.get('cancel') else 'Failed', error=str(exc))
+                           stage='Cancelled' if job.get('cancel') else 'Out of memory' if job.get('error_code') == 'out_of_memory' else 'Failed', error=str(exc))
             finally:
                 with self.lock:
                     self._recover_gui(job)
@@ -698,8 +729,10 @@ class Segmentation:
         if job.get('cancel'): job.update(state='cancelled', stage='Cancelled'); return
         result = read_json(output / 'result.json') if (output / 'result.json').exists() else {}
         if code != 0 or not result.get('ok'):
-            tail = (folder / 'fiji.log').read_text(errors='replace')[-3500:]
-            raise ValueError(result.get('error') or 'Fiji stopped without completing the job. ' + tail)
+            message, error_code = fiji_failure(result.get('error'), folder / 'fiji.log', runtime.get('memory_gb'))
+            if error_code:
+                job['error_code'] = error_code
+            raise ValueError(message)
         if job['action'] == 'decode':
             data = read_json(output / 'annotations.json')
             _, state = self.store.version(job['study'], job['parent']); data['settings'] = state['settings']

@@ -2,6 +2,16 @@
 
 Last updated: 16 December 2026
 
+## Actionable Fiji memory failures — completed locally 16 December 2026
+
+An 8 GB Fiji training job exhausted the Java heap in a Weka worker, then reported a secondary `classifiedSlices[i]` null-pointer error. Workbench now checks the complete failed-job log in bounded chunks for explicit `OutOfMemoryError` evidence before presenting the final bridge exception. The visible error says **Fiji ran out of memory**, identifies that job's frozen RAM limit, and directs the user to **Fiji settings → Memory limit (GB)** before retrying. The job stage also says **Out of memory**. A **Fiji RAM settings…** button opens the settings dialog and focuses that field, without changing its value or retrying automatically.
+
+Previously saved failed jobs receive the same explanation on restart when their retained logs confirm memory exhaustion. Unrelated null-pointer errors retain their original message; missing logs do not imply a memory failure. Original Fiji logs and bridge results remain available, and failures publish no partial model/result. The active user retry was not interrupted and its runtime settings were not changed.
+
+Verification: 62 segmentation Python checks and 10 segmentation JavaScript test files pass. Regression cases cover a worker OOM far before the final log tail/across a read boundary, secondary-exception precedence, the failed job's limit versus a newer configured limit, direct OOM with a missing log, unrelated errors, draft/result preservation and saved-history recovery without rerunning. An isolated browser check verified the 8 GB failure message and the shortcut to the current 16 GB field. Restart after active Fiji work finishes, then reload, to enable the new backend diagnosis. No version bump or release.
+
+**RAM prediction — proposed follow-up, not implemented:** the user asked whether requirements can be predicted for an image. Estimate a range from cropped dimensions, selected features/scales, pooled training inputs, phases and parallel processing, then refine it using measured peak memory from previous comparable jobs. Distinguish JVM heap from total process memory. Show the estimate beside the configured limit before running, with uncertainty and a warning when the limit looks low; do not promise that a job will fit or block solely on an estimate. Validate estimates against actual Fiji runs before exposing them as guidance.
+
 ## High-depth SEM images and manual specimen cropping — completed locally 16 December 2026
 
 The supplied TESCAN TIFFs are valid 16-bit grayscale images. Their previews failed because Pillow cannot resize that pixel mode directly; conversion to RGB also clipped their high pixel values to white. Shared Figures/Segmentation thumbnails, footer inspection, original/footer previews and figure rendering now normalize high-depth grayscale for display before resizing. Native specimen pixels and source files are unchanged. Inspection cache version 14 refreshes previously cached inspection results.
