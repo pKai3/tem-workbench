@@ -2,6 +2,10 @@
 
 Last updated: 16 December 2026
 
+## v1.0.49 release — prepared 16 December 2026; publication pending
+
+The user requested “merge and version”. All completed changes are already merged into `main`, including the SEM TIFF/manual-crop work (`31741fd`), confirmed Fiji memory-error explanation (`922e92b`), pre-training RAM estimates (`bd717de`), target-image application checks and Prepare RAM control (`e8c4420`), and AZtec scale-bar fixes (`d58e468`, `4c2f18d`). The implementation commit passed hosted synthetic analysis/JavaScript and Windows/macOS desktop update checks; all eight release-preparation tests also pass. Prepared VERSION 1.0.49 and concise release notes locally. Automatic approval review rejected the combined push/publication action because the request did not explicitly approve public release/tag publication; no workflow was dispatched. Await explicit publication approval, then push and use **Publish Workbench release**, retaining its full verification gates and tag preparation. The full-width Segmentation and U-Net refinement plans remain deferred.
+
 ## Actionable Fiji memory failures — completed locally 16 December 2026
 
 An 8 GB Fiji training job exhausted the Java heap in a Weka worker, then reported a secondary `classifiedSlices[i]` null-pointer error. Workbench now checks the complete failed-job log in bounded chunks for explicit `OutOfMemoryError` evidence before presenting the final bridge exception. The visible error says **Fiji ran out of memory**, identifies that job's frozen RAM limit, and directs the user to **Fiji settings → Memory limit (GB)** before retrying. The job stage also says **Out of memory**. A **Fiji RAM settings…** button opens the settings dialog and focuses that field, without changing its value or retrying automatically.
