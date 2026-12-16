@@ -2,9 +2,11 @@
 
 Last updated: 16 December 2026
 
-## v1.0.49 release — publication approved 16 December 2026
+## v1.0.49 release — published 16 December 2026
 
 The user requested “merge and version” and then explicitly approved publishing v1.0.49. All completed changes are already merged into `main`, including the SEM TIFF/manual-crop work (`31741fd`), confirmed Fiji memory-error explanation (`922e92b`), pre-training RAM estimates (`bd717de`), target-image application checks and Prepare RAM control (`e8c4420`), and AZtec scale-bar fixes (`d58e468`, `4c2f18d`). The implementation commit passed hosted synthetic analysis/JavaScript and Windows/macOS desktop update checks; all eight release-preparation tests also pass. VERSION 1.0.49 and concise release notes are prepared in `8bd9409`. Publish through **Publish Workbench release**, retaining its full verification gates and tag preparation. The full-width Segmentation and U-Net refinement plans remain deferred.
+
+Published **[v1.0.49](https://github.com/pKai3/tem-workbench/releases/tag/v1.0.49)** from verified commit `76be386` through [Publish Workbench release](https://github.com/pKai3/tem-workbench/actions/runs/49698103796). Full Python and JavaScript checks, Windows/macOS update and launcher gates, and the bundled Windows OCR ZIP check passed. The workflow verified uploaded asset sizes and SHA-256 digests before publication. Confirmed the release is public, with an 8,430,439-byte update ZIP and checksum; ZIP digest `ceb87049e94f2a8e0dd67cfaa4bb8bd35c17814bf6f1345c56e94e8c3fe52d81`. The local checkout and release tag are synchronized. Running Workbench/Fiji jobs were not restarted.
 
 ## Actionable Fiji memory failures — completed locally 16 December 2026
 
