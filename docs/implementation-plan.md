@@ -2,9 +2,9 @@
 
 Last updated: 16 December 2026
 
-## v1.0.49 release — prepared 16 December 2026; publication pending
+## v1.0.49 release — publication approved 16 December 2026
 
-The user requested “merge and version”. All completed changes are already merged into `main`, including the SEM TIFF/manual-crop work (`31741fd`), confirmed Fiji memory-error explanation (`922e92b`), pre-training RAM estimates (`bd717de`), target-image application checks and Prepare RAM control (`e8c4420`), and AZtec scale-bar fixes (`d58e468`, `4c2f18d`). The implementation commit passed hosted synthetic analysis/JavaScript and Windows/macOS desktop update checks; all eight release-preparation tests also pass. Prepared VERSION 1.0.49 and concise release notes locally. Automatic approval review rejected the combined push/publication action because the request did not explicitly approve public release/tag publication; no workflow was dispatched. Await explicit publication approval, then push and use **Publish Workbench release**, retaining its full verification gates and tag preparation. The full-width Segmentation and U-Net refinement plans remain deferred.
+The user requested “merge and version” and then explicitly approved publishing v1.0.49. All completed changes are already merged into `main`, including the SEM TIFF/manual-crop work (`31741fd`), confirmed Fiji memory-error explanation (`922e92b`), pre-training RAM estimates (`bd717de`), target-image application checks and Prepare RAM control (`e8c4420`), and AZtec scale-bar fixes (`d58e468`, `4c2f18d`). The implementation commit passed hosted synthetic analysis/JavaScript and Windows/macOS desktop update checks; all eight release-preparation tests also pass. VERSION 1.0.49 and concise release notes are prepared in `8bd9409`. Publish through **Publish Workbench release**, retaining its full verification gates and tag preparation. The full-width Segmentation and U-Net refinement plans remain deferred.
 
 ## Actionable Fiji memory failures — completed locally 16 December 2026
 
