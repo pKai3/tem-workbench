@@ -22,6 +22,11 @@ class Classifiers:
     def __init__(self, store):
         self.store = store
 
+    @staticmethod
+    def model_bytes(folder, state):
+        try: return safe_file(folder, state['classifier']).stat().st_size
+        except (KeyError, OSError, ValueError): return None
+
     def catalog(self):
         families = {}
         for image in self.store.list():
@@ -37,6 +42,7 @@ class Classifiers:
                     ref={'image': image['id'], 'version': vid}, label=state['label'],
                     saved_at=state['saved_at'], classes=state['classes'],
                     settings=state.get('classifier_settings') or state['settings'],
+                    model_bytes=self.model_bytes(folder, state),
                     training_images=state.get('training_images', []),
                     provenance=state.get('model_training_status', 'Training provenance unknown'),
                     sha256=state.get('file_sha256', {}).get(state['classifier']),
@@ -53,6 +59,7 @@ class Classifiers:
             result.append(dict(id='artifact-' + ident, name=state['label'], scope=entry['scope'],
                 artifact=True, origin=state['origin'], versions=[dict(ref={'artifact': ident}, number=1,
                     label=state['label'], saved_at=state['saved_at'], classes=state['classes'], settings=state['settings'],
+                    model_bytes=self.model_bytes(folder, state),
                     training_images=[], legacy_image=None, external_training=state.get('external_training', []),
                     origin=state['origin'], provenance=state.get('model_training_status', 'Training provenance unknown'),
                     sha256=state['file_sha256']['classifier.model'])]))

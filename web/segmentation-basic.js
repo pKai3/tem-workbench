@@ -98,6 +98,17 @@
   const memoryApi=window.SegmentationMemory||{stamp:()=>'',mount:({host})=>({update(){host.hidden=false;host.textContent='Restart Workbench for RAM estimates';host.className='hint'},confirm:async()=>true})};
   const memoryUI=memoryApi.mount({host:$('training-memory'),openSettings:()=>{$('runtime-open').click();$('memory_gb').focus()}});
   const memoryRows=items=>items.map(row=>({...row,name:rowName(row,rows().findIndex(r=>r.id===row.id))}));
+  $('prepare-memory-settings').onclick=()=>{$('runtime-open').click();$('memory_gb').focus()};
+  function memoryLabel(estimate,applying=false){
+   const label=node('small',undefined,'seg-basic-row-status');
+   if(context().memoryPending){label.textContent='Updating RAM estimate…';return label}
+   if(!estimate?.available){label.textContent='RAM estimate unavailable';label.title=estimate?.reason||'Restart Workbench after Fiji jobs finish for RAM estimates.';return label}
+   const limit=context().config.runtime.memory_gb,low=limit<estimate.lower_gb,tight=limit<estimate.upper_gb;
+   label.textContent='RAM ≈ '+estimate.lower_gb.toFixed(1)+'–'+estimate.upper_gb.toFixed(1)+' GB'+(low?' · limit too low':tight?' · little headroom':'');
+   label.classList.toggle('seg-memory-text-warning',tight);
+   label.title=applying?(estimate.planned?'Planned settings; Apply rechecks the saved classifier. ':'')+'Largest target: '+estimate.target_name+'. Targets run sequentially.':'Estimated training and review memory for this set.';
+   return label;
+  }
   function activeRow(){return rows().find(r=>r.id===focusedRow&&r.source!=='saved')||rows().find(r=>r.source!=='saved'&&r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
   async function prepareInitial(){
@@ -133,19 +144,18 @@
      const result=await api('run',{study:s.row.training_images[0],action:'train',basic_row:s.row.id,training_images:s.row.training_images,label:rowName(s.row,rows().findIndex(r=>r.id===s.row.id)),settings:c.config.image_status[s.row.training_images[0]].training.settings});
      result.reused?reused++:queued++;
     }
-    for(const s of plan.reviewable)for(const id of s.reviewImages){if(scope!==key)break;await api('run',{study:id,action:'predict',model_ref:s.model.ref,purpose:'training_review',label:'Training review'});previews++}
+    if(plan.reviewable.length&&scope===key){const requests=plan.reviewable.flatMap(s=>s.reviewImages.map(id=>({image:c.config.studies.find(i=>i.id===id),model_ref:s.model.ref})));const result=await models().applyRequests(requests,false,false,'training_review');previews=result?.queued||0}
     if(scope===key)$('basic-training-notice').textContent=queued+' classifiers queued'+(previews?' · '+previews+' missing training previews queued':'')+(reused?' · '+reused+' reused':'')+' · stay here to review each training image.';
    }finally{busy=false;await refresh();render(true)}
   }
   async function applyAll(){
-   if(requireFiji()||busy)return;const requestedScope=scope;await flush();await refresh();if(requestedScope!==scope)return;const c=context(),key=scope,plan=planState(rows(),c.config);if(!c.config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable the guided training workflow.');
-   if(!plan.applicable.length)return;busy=true;render(true);let count=0;
+   if(requireFiji()||busy)return;busy=true;const requestedScope=scope;let count=0;
    try{
-    for(const s of plan.applicable){
-     if(scope!==key)break;
-     const images=c.config.studies.filter(i=>s.targets.includes(i.id));
-     await models().applyToImages(images,s.model.ref,false,count>0);count++;
-    }
+    await flush();await refresh();if(requestedScope!==scope)return;const c=context(),key=scope,plan=planState(rows(),c.config);if(!c.config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable the guided training workflow.');
+    if(!plan.applicable.length)return;render(true);
+    const requests=plan.applicable.flatMap(s=>c.config.studies.filter(i=>s.targets.includes(i.id)).map(image=>({image,model_ref:s.row?.source==='saved'||!s.family?s.model.ref:{family:s.family.id,follow_latest:true}})));
+    const result=await models().applyRequests(requests);if(!result)return;
+    count=plan.applicable.length;
     if(scope===key){$('basic-training-notice').textContent=count+' / '+plan.total+' classifiers applied'+(count<plan.total?' · incomplete sets skipped':'');setMode('output')}
    }finally{busy=false;await refresh();render(true)}
   }
@@ -233,7 +243,8 @@
    $('basic-current-image').textContent=c.config.studies.find(i=>i.id===c.sid)?.name||'Choose an image in Prepare';
    const navigation=navigationImages(),index=navigation.indexOf(c.sid);$('basic-image-prev').disabled=index<=0;$('basic-image-next').disabled=index<0||index>=navigation.length-1;$('basic-image-details').disabled=!c.sid;
    renderGuide();if(!basic)return;
-   const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
+   $('prepare-memory-settings').textContent='Fiji RAM limit: '+(c.config.runtime?.memory_gb||'—')+' GB…';
+   const state=JSON.stringify([c.workflow,c.images,c.config.classifiers,c.config.image_status,c.config.runtime,c.config.preparation_memory,c.memoryPending,c.config.jobs.map(j=>[j.id,j.state,j.stage]),c.sid,busy]);if(!force&&state===signature)return;signature=state;
    const groups=imageGroups();
    const borrowed=rows().some(r=>r.source==='saved');$('basic-build-sets').disabled=busy||!c.config.basic_training_rows||!groups.length;$('basic-build-sets').textContent=rows().length?'Rebuild from groups…':'Create sets from groups…';$('basic-build-sets').title=borrowed?'Keep saved-classifier rows and their targets; rebuild local training sets for remaining images.':'Preview '+groups.length+' grouped sets, then replace the preparation rows. Saved classifiers and outputs are kept.';
    $('basic-row-add').disabled=busy||!c.config.basic_training_rows;$('basic-plan-summary').textContent=c.images.length+' images · one row per training set';$('basic-prepare-next-top').disabled=$('basic-prepare-next').disabled=busy||!rows().some(r=>r.training_images.length); const body=$('basic-plan-rows');body.replaceChildren();
@@ -272,6 +283,8 @@
      }else cell.append(actions,node('small',s.model?s.applied+' / '+s.targets.length+' results current':'Training images are also applied automatically','seg-basic-row-status'));
 
     }
+    if(row.source!=='saved')left.append(memoryLabel(c.config.training_memory?.[row.id]));
+    right.append(memoryLabel(c.config.preparation_memory?.[row.id],true));
     tr.append(left,right);body.append(tr);
    }
    $('basic-plan-empty').hidden=Boolean(rows().length);

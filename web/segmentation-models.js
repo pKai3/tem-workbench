@@ -66,21 +66,52 @@
    select.onchange=guard(async()=>{const ref=assignmentChoices().find(v=>selectionKey(v.selection)===select.value)?.selection||null;try{await api('assign',{study:image.id,level,model_ref:ref});await refresh()}finally{render(true)}});
    return select;
   }
-  let reusedItems=[],predictionBatch=null;
+  let reusedItems=[],predictionBatch=null,applicationBusy=false,applicationMemory=null;
 
   async function predictImages(list,overrideRef=null,force=false,append=false){
-   if(requireFiji())return;
-   const {config}=context(),items=list.map(image=>({image,assignment:overrideRef?{ref:resolveSelection(overrideRef,config.classifiers),selection:overrideRef}:assignedTo(image)}));
-   if(items.some(x=>!x.assignment))throw new Error('Assign a classifier to every image in this group first.');
-   await flush();const counts={queued:0,saved:0,active:0,results:[]},batchScope=JSON.stringify(context().path?.slice(0,2));if(!append){reusedItems=[];predictionBatch=null}
-   try{for(const {image,assignment}of items){const result=await api('run',{study:image.id,action:'predict',model_ref:assignment.selection||assignment.ref,force_rerun:force,label:(force?'Forced rerun · ':'')+(modelVersion(assignment.ref)?.shortName||'Classifier application')});counts.results.push(result);if(result.reused){counts[result.reuse_reason]++;if(result.reuse_reason==='saved')reusedItems.push({image,ref:result.model_ref||assignment.ref,version:result.version})}else counts.queued++}}
-   finally{predictionBatch={results:[...(append&&predictionBatch?.scope===batchScope?predictionBatch.results:[]),...counts.results],scope:batchScope};counts.summary=predictionProgress(predictionBatch.results,context().config.jobs);$('classifier-notice').textContent=counts.summary;$('prediction-notice-text').textContent=counts.summary;$('prediction-notice').hidden=false;$('prediction-force').hidden=!reusedItems.length;$('prediction-view').hidden=!reusedItems.some(x=>x.image.id===context().sid);await refresh()}
-   return counts;
+   return applyRequests(list.map(image=>({image,model_ref:overrideRef})),force,append);
+  }
+  async function applyRequests(requests,force=false,append=false,purpose=null){
+   if(requireFiji()||applicationBusy)return null;
+   applicationBusy=true;const scope=()=>{const c=context();return JSON.stringify(c.selection?[c.selection.project,c.selection.name]:c.path?.slice(0,2))},batchScope=scope();
+   const oldNotice={hidden:$('prediction-notice').hidden,text:$('prediction-notice-text').textContent,force:$('prediction-force').hidden,view:$('prediction-view').hidden};
+   let counts=null;
+   try{
+    $('prediction-notice-text').textContent='Checking target RAM…';$('prediction-notice').hidden=false;$('prediction-force').hidden=$('prediction-view').hidden=true;
+    await flush();await refresh();if(scope()!==batchScope)return null;
+    const items=requests.map(({image,model_ref})=>{const current=context().config.studies.find(i=>i.id===image.id);if(!current)throw new Error('A target image is no longer available.');const assigned=model_ref?{selection:model_ref}:assignedTo(current);if(!assigned)throw new Error('Assign a classifier to every image in this group first.');return{study:current.id,model_ref:assigned.selection||assigned.ref}});
+    let entries=items.map((item,index)=>({...item,id:String(index),selection:item.model_ref}));
+    if(context().config.application_memory_check&&window.SegmentationMemory){
+     const body={items,force_rerun:force},checked=await api('prediction-memory',body);if(scope()!==batchScope)return null;
+     applicationMemory??=window.SegmentationMemory.mount({mode:'apply',openSettings:()=>{if(dialog.open)dialog.close();if($('force-rerun-dialog').open)$('force-rerun-dialog').close();$('runtime-open').click();$('memory_gb').focus()}});
+     const needed=checked.entries.filter(e=>!e.reused).map(e=>({...e,classifier_label:modelVersion(e.model_ref)?.family.name||e.classifier_label}));
+     if(!await applicationMemory.confirm(needed,{runtime:checked.runtime,training_memory:Object.fromEntries(needed.map(e=>[e.id,e.estimate]))}))return null;
+     if(scope()!==batchScope)return null;
+     const verified=await api('prediction-memory',body);if(scope()!==batchScope)return null;
+     const stamp=p=>JSON.stringify(p.entries.map(e=>[e.study,e.model_ref,e.estimate.fingerprint,Boolean(e.reused)]));
+     if(stamp(checked)!==stamp(verified))throw new Error('Targets, classifiers or Fiji settings changed. Apply again to review the updated RAM estimate.');
+     entries=verified.entries;
+    }
+    counts={queued:0,saved:0,active:0,results:[]};if(!append){reusedItems=[];predictionBatch=null}
+    for(const entry of entries){
+     if(scope()!==batchScope)break;
+     const image=context().config.studies.find(i=>i.id===entry.study),ref=entry.model_ref;
+     const result=await api('run',{study:entry.study,action:'predict',model_ref:entry.selection,force_rerun:force,purpose,memory_fingerprint:entry.estimate?.fingerprint,label:(force?'Forced rerun · ':'')+(modelVersion(ref)?.shortName||'Classifier application')});
+     counts.results.push(result);if(result.reused){counts[result.reuse_reason]++;if(result.reuse_reason==='saved')reusedItems.push({image,ref:result.model_ref||ref,version:result.version})}else counts.queued++;
+    }
+    return counts;
+   }finally{
+    applicationBusy=false;
+    if(counts){predictionBatch={results:[...(append&&predictionBatch?.scope===batchScope?predictionBatch.results:[]),...counts.results],scope:batchScope};counts.summary=predictionProgress(predictionBatch.results,context().config.jobs);$('classifier-notice').textContent=counts.summary;$('prediction-notice-text').textContent=counts.summary;$('prediction-notice').hidden=false;$('prediction-force').hidden=!reusedItems.length;$('prediction-view').hidden=!reusedItems.some(x=>x.image.id===context().sid);await refresh()}
+    else if(scope()===batchScope){$('prediction-notice').hidden=oldNotice.hidden;$('prediction-notice-text').textContent=oldNotice.text;$('prediction-force').hidden=oldNotice.force;$('prediction-view').hidden=oldNotice.view}
+    else $('prediction-notice').hidden=true;
+    render();
+   }
   }
   $('prediction-view').onclick=guard(async()=>{const result=reusedItems.find(x=>x.image.id===context().sid);if(result){await openImage(result.image.id,result.version);$('tab-output').click()}});
   $('prediction-dismiss').onclick=()=>{$('prediction-notice').hidden=true};
   $('prediction-force').onclick=()=>{const host=$('force-rerun-images');host.replaceChildren(...reusedItems.map(x=>node('li',x.image.name+' — '+modelName(x.ref))));$('force-rerun-error').textContent='';$('force-rerun-confirm').textContent='Force rerun '+reusedItems.length+' image'+(reusedItems.length===1?'':'s');$('force-rerun-dialog').showModal()};
-  $('force-rerun-confirm').onclick=async()=>{const items=reusedItems.slice();$('force-rerun-confirm').disabled=true;try{let append=false;for(const item of items){await predictImages([item.image],item.ref,true,append);append=true}$('force-rerun-dialog').close();render();}catch(e){$('force-rerun-error').textContent=e.message}finally{$('force-rerun-confirm').disabled=false}};
+  $('force-rerun-confirm').onclick=async()=>{const items=reusedItems.slice();$('force-rerun-confirm').disabled=true;try{const result=await applyRequests(items.map(item=>({image:item.image,model_ref:item.ref})),true);if(result)$('force-rerun-dialog').close();render();}catch(e){$('force-rerun-error').textContent=e.message}finally{$('force-rerun-confirm').disabled=false}};
   function trainingCheck(list,label){
    const valid=list.filter(eligible),input=node('input');input.type='checkbox';input.setAttribute('aria-label','Train on '+label);input.disabled=!valid.length;
    input.checked=valid.length>0&&valid.every(i=>selected.has(i.id));input.indeterminate=valid.some(i=>selected.has(i.id))&&!input.checked;
@@ -186,7 +217,7 @@
    $('assignment-origin').textContent=applicationChoice!=='assigned'?'One-off selection · study assignments stay unchanged':assigned?(assigned.level==='image'?'Image override':'Inherited from '+assigned.level)+(status?.prediction_needed?' · new prediction needed':''):'Select a saved classifier to apply to this image.';
    $('application-classifier').title+=($('application-classifier').title?' · ':'')+$('assignment-origin').textContent;
    $('predict-assigned').title=selectedRef?predictionContext(c.image,selectedRef):'Assign a classifier in Study & classifiers first.';
-   $('predict-assigned').disabled=!selectedRef||Boolean(c.detail?.editing_in_fiji);
+   $('predict-assigned').disabled=applicationBusy||!selectedRef||Boolean(c.detail?.editing_in_fiji);
    const warning=versionNotice(selectedRef);$('assigned-model-warning').textContent=warning;$('assigned-model-warning').hidden=!warning;
    $('predict-assigned').textContent=modelVersion(selectedRef)?.older?'Apply older classifier':'Apply classifier';$('predict-assigned').classList.toggle('seg-older-action',Boolean(warning));
    const displayed=c.detail?.versions.find(v=>v.id===$('result-version').value),resultWarning=displayed?.probabilities?versionNotice(displayed.model_ref||{image:c.sid,version:displayed.id}):'';
@@ -233,6 +264,6 @@
    const own=versions().filter(v=>v.ref.image===sid&&(v.legacy_image===sid||v.training_images.length===1&&v.training_images[0].image_id===sid)).at(-1);
    await trainRequest({study:sid,action:'train',training_images:[sid],classifier_id:own?.family.id,classifier_name:image.name,settings:draft.settings,label:$('experiment-name').value.trim()||'Training '+new Date().toLocaleTimeString()});await refresh();
   }
-  return{render,open,closeInline(){openEpoch++;if(inline){dialog.close();inline=false}},trainCurrent,trainRequest,applyToImages:predictImages,name:modelName,predictionContext,versionNotice};
+  return{render,open,closeInline(){openEpoch++;if(inline){dialog.close();inline=false}},trainCurrent,trainRequest,applyToImages:predictImages,applyRequests,name:modelName,predictionContext,versionNotice};
  }};
 })();

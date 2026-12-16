@@ -932,6 +932,49 @@ class SegmentationTests(unittest.TestCase):
             self.assertEqual(again['id'],job['id']);self.assertEqual(again['reuse_reason'],'active')
         self.assertEqual(service.store.study(self.sid)['versions'],[model['version']])
 
+    def test_application_memory_preflight_is_read_only_and_skips_reused_work(self):
+        model=self.prediction_fixture()
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        other=service.store.create(self.root,'Larger target',np.zeros((24,32),np.uint8),self.study['calibration'],{},['Different','Target classes'])
+        runtime={'available':True,'memory_gb':8,'threads':2}
+        body=dict(items=[dict(study=self.sid,model_ref=model),dict(study=other['id'],model_ref=model)])
+        with patch.object(service,'configuration',return_value=runtime):
+            checked=service.api('prediction-memory',body)
+            self.assertEqual([e['reused'] for e in checked['entries']],['saved',None])
+            self.assertEqual(service.jobs,{})
+            entry=checked['entries'][1]
+            self.assertEqual(entry['estimate']['largest_pixels'],32*24)
+            self.assertEqual(entry['estimate']['feature_planes'],62)
+            forced=service.api('prediction-memory',dict(items=body['items'][:1],force_rerun=True))
+            self.assertIsNone(forced['entries'][0]['reused'])
+            request=dict(model_ref=model,memory_fingerprint=entry['estimate']['fingerprint'])
+            runtime['memory_gb']=16
+            with self.assertRaisesRegex(ValueError,'Fiji settings changed'):service.submit(other['id'],'predict',request)
+            self.assertEqual(service.jobs,{})
+            runtime['memory_gb']=8
+            job=service.submit(other['id'],'predict',request)
+            self.assertEqual(job['state'],'queued')
+            self.assertEqual(service.api('prediction-memory',body)['entries'][1]['reused'],'active')
+
+    def test_application_memory_rejects_changed_pixels_or_following_model(self):
+        model=self.prediction_fixture()
+        service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
+        service.thread=SimpleNamespace(is_alive=lambda:True)
+        other=service.store.create(self.root,'Target',np.zeros((20,24),np.uint8),self.study['calibration'],{},['A','B'])
+        selection=dict(family='legacy-'+self.sid,follow_latest=True)
+        body=dict(items=[dict(study=other['id'],model_ref=selection)])
+        with patch.object(service,'configuration',return_value={'available':True,'memory_gb':8,'threads':2}):
+            original=service.api('prediction-memory',body)['entries'][0]
+            Image.fromarray(np.ones((20,24),np.float32)).save(service.store.folder(other['id'])/'source.tif')
+            with self.assertRaisesRegex(ValueError,'Target image'):
+                service.submit(other['id'],'predict',dict(model_ref=selection,memory_fingerprint=original['estimate']['fingerprint']))
+            checked=service.api('prediction-memory',body)['entries'][0]
+            self.prediction_fixture(b'newer model')
+            with self.assertRaisesRegex(ValueError,'classifier or Fiji'):
+                service.submit(other['id'],'predict',dict(model_ref=selection,memory_fingerprint=checked['estimate']['fingerprint']))
+            self.assertEqual(service.jobs,{})
+
     def test_changed_pixels_or_model_can_run_and_same_content_versions_reuse(self):
         model=self.prediction_fixture()
         clone=self.prediction_fixture()

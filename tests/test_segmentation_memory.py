@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from tem_workbench.segmentation.memory import feature_planes, study_estimates, training_estimate
+from tem_workbench.segmentation.memory import feature_planes, study_estimates, training_estimate, application_estimate, preparation_estimates
 from tem_workbench.segmentation.store import settings
 
 
@@ -84,6 +84,37 @@ class MemoryEstimateTests(unittest.TestCase):
         self.assertNotEqual(before['row']['fingerprint'], calculate()['row']['fingerprint'])
         self.image['removed_from_study_at'] = 1
         self.assertFalse(calculate()['row']['available'])
+
+    def test_application_uses_target_dimensions_and_saved_model(self):
+        model = dict(settings=settings({}), classes=['A', 'B', 'C'], model_bytes=1024*1024)
+        large = application_estimate(self.image, model, self.runtime)
+        small = application_estimate(dict(self.image, width=512, height=512), model, self.runtime)
+        self.assertGreater(large['lower_gb'], 8)
+        self.assertLess(small['upper_gb'], 8)
+        self.assertEqual(large['feature_planes'], 62)
+        # Arbitrary annotation/editor settings on the target are not model inputs.
+        self.image.update(strokes=[], settings=dict(enabled_features=['Gaussian_blur']))
+        self.assertEqual(application_estimate(self.image, model, self.runtime), large)
+        model['settings']['enabled_features'] = ['Gaussian_blur']
+        self.assertLess(application_estimate(self.image, model, self.runtime)['upper_gb'], large['upper_gb'])
+        model['model_bytes'] *= 1000
+        self.assertGreater(application_estimate(self.image, model, self.runtime)['upper_gb'], large['upper_gb'])
+        del model['model_bytes']
+        self.assertFalse(application_estimate(self.image, model, self.runtime)['available'])
+
+    def test_prepare_plans_for_large_targets_before_training_and_for_saved_models(self):
+        small = dict(id='small', name='Training', width=512, height=512)
+        target = dict(self.image, name='Larger target')
+        rows = [dict(id='planned', training_images=['small'], apply_images=['image']),
+                dict(id='saved', source='saved', classifier_id='family', model_ref={'artifact':'model'}, training_images=[], apply_images=['image'])]
+        model = dict(ref={'artifact':'model'}, settings=settings({}), classes=['A','B','C'], model_bytes=1024)
+        result = preparation_estimates([dict(classifier_rows=rows)], [small,target], {'small':self.draft}, self.runtime,
+                                       [dict(id='family',versions=[model])])
+        self.assertGreater(result['planned']['lower_gb'], 8)
+        self.assertEqual(result['planned']['target_name'], 'Larger target')
+        self.assertTrue(result['planned']['planned'])
+        self.assertFalse(result['saved']['planned'])
+        self.assertEqual(result['saved']['largest_pixels'], 4096*3072)
 
 
 if __name__ == '__main__': unittest.main()

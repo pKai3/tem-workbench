@@ -26,7 +26,7 @@ from .workflows import Workflows
 from .archives import Archives, MAX_BYTES
 from .output_exports import export_outputs
 from .artifacts import Artifacts, MAX_CLASSIFIER_BYTES, ref_key
-from .memory import study_estimates
+from .memory import study_estimates, preparation_estimates, application_estimate
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -157,6 +157,8 @@ class Segmentation:
             runtime = self.configuration()
             workflows = self.workflows.records(catalog)
             return {'runtime': runtime, 'training_memory': study_estimates(workflows, images, drafts, runtime),
+                    'application_memory_check': True,
+                    'preparation_memory': preparation_estimates(workflows, images, drafts, runtime, catalog),
                     'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
                     'study_workflows': workflows, 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
@@ -513,6 +515,45 @@ class Segmentation:
             shutil.rmtree(stage, ignore_errors=True)
             raise
 
+    def _prediction_memory(self, study, ref, folder, state, identity, runtime, force):
+        model = dict(settings=state.get('classifier_settings') or state.get('settings'),
+                     classes=state.get('classes'), model_bytes=self.classifiers.model_bytes(folder, state))
+        estimate = application_estimate(study, model, runtime)
+        token = signature(dict(study=study['id'], source=study['source'], width=study['width'], height=study['height'],
+                               identity=identity, model_ref=ref, model=model, runtime=runtime, force=force))
+        return {**estimate, 'fingerprint': token}
+
+    def prediction_memory(self, body):
+        """Read-only batch preflight. Reused results do not need more Fiji RAM."""
+        items = body.get('items')
+        if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+            raise ValueError('Choose 1–1000 image/classifier applications.')
+        force = body.get('force_rerun') is True
+        with self.lock:
+            runtime, entries, seen, models = self.configuration(), [], set(), {}
+            catalog = self.classifiers.catalog()
+            for item in items:
+                image = self.store.active_study(item['study'])
+                ref = self.classifiers.assignment_ref(item['model_ref'], catalog)
+                model_key = signature(ref)
+                if model_key not in models: models[model_key] = self.classifiers.resolve(ref)
+                folder, state = models[model_key]
+                if self.classifiers.scope(ref) != group_path(image)[:2]:
+                    raise ValueError('Choose a classifier in this study.')
+                key = signature([image['id'], ref])
+                if key in seen: continue
+                seen.add(key)
+                identity = self._prediction_identity(self.store.folder(image['id']) / 'source.tif', folder, state)
+                active = any(j['study'] == image['id'] and j['state'] in ('queued', 'running') and
+                             (j.get('prediction_identity') == identity or
+                              j.get('action') == 'predict' and j.get('model_ref') == ref and not j.get('prediction_identity'))
+                             for j in self.jobs.values())
+                reused = 'active' if active else 'saved' if not force and self._existing_prediction(image['id'], identity) else None
+                entries.append(dict(id=key, study=image['id'], name=image['name'], model_ref=ref,
+                                    selection=item['model_ref'], classifier_label=state.get('label', 'Classifier'), reused=reused,
+                                    estimate=self._prediction_memory(image, ref, folder, state, identity, runtime, force)))
+            return dict(runtime=runtime, entries=entries)
+
     def submit(self, sid, action, body):
         if action not in ('decode', 'checkpoint', 'train', 'predict', 'gui'): raise ValueError('Unknown segmentation action.')
         runtime = self.configuration()
@@ -615,6 +656,11 @@ class Segmentation:
                     existing_version = self._alias_prediction(sid, existing_version, model_ref, body.get('label'))
                     return dict(study=sid, action='predict', state='complete', version=existing_version,
                                 model_ref=model_ref, reused=True, reuse_reason='saved')
+                if body.get('memory_fingerprint'):
+                    current = self._prediction_memory(study, model_ref, model_session, prediction_state, identity,
+                                                      runtime, body.get('force_rerun') is True)
+                    if body['memory_fingerprint'] != current['fingerprint']:
+                        raise ValueError('Target image, classifier or Fiji settings changed. Apply again to check the updated RAM estimate.')
             job_id = uuid.uuid4().hex
             jobfolder = self.root / job_id; jobfolder.mkdir(parents=True)
             output = jobfolder / 'output'; output.mkdir()
@@ -990,6 +1036,7 @@ class Segmentation:
                 except zipfile.BadZipFile as exc: raise ValueError('Choose a valid Workbench study ZIP.') from exc
 
     def api(self, action, body):
+        if action == 'prediction-memory': return self.prediction_memory(body)
         if action == 'export-study': return self.export_study(body)
         if action == 'export-outputs': return self.export_outputs(body)
         if action in ('delete-study', 'restore-study'):

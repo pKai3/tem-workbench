@@ -232,3 +232,5 @@ body[data-seg-thumbnails=off] .seg-basic-image-use{padding-right:30px}body[data-
 .seg-memory-dialog th,.seg-memory-dialog td{text-align:left;padding:.45rem;border-bottom:1px solid #354959}
 .seg-memory-dialog td:last-child{white-space:nowrap}
 .seg-memory-dialog .seg-row{justify-content:flex-end}
+.seg-memory-text-warning{color:#ffd07a}
+.seg-memory-dialog td small{display:block;margin-top:.2rem}
