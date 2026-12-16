@@ -26,6 +26,7 @@ from .workflows import Workflows
 from .archives import Archives, MAX_BYTES
 from .output_exports import export_outputs
 from .artifacts import Artifacts, MAX_CLASSIFIER_BYTES, ref_key
+from .memory import study_estimates
 
 BRIDGE = Path(__file__).with_name('bridge.groovy')
 
@@ -142,8 +143,10 @@ class Segmentation:
             images = [i for i in self.store.list() if self.workflows.key(*group_path(i)[:2]) not in deleted]
             catalog = [f for f in self.classifiers.catalog() if self.workflows.key(*f['scope']) not in deleted]
             image_status = {s['id']: self.classifiers.image_status(s, catalog) for s in images}
+            drafts = {}
             for image in images:
                 draft = self.store.draft(image['id'])
+                drafts[image['id']] = draft
                 image_status[image['id']]['training'] = {
                     **self.classifiers.training_status(image, draft, catalog),
                     'classes': draft['classes'], 'revision': draft['revision'],
@@ -151,9 +154,12 @@ class Segmentation:
                     'stroke_signature': signature({k: draft[k] for k in ('classes', 'strokes')}),
                     'strokes': len(draft['strokes']),
                     'counts': [sum(s['class_index'] == c for s in draft['strokes']) for c in range(len(draft['classes']))]}
-            return {'runtime': self.configuration(), 'image_removal': True, 'version_management': True,
+            runtime = self.configuration()
+            workflows = self.workflows.records(catalog)
+            return {'runtime': runtime, 'training_memory': study_estimates(workflows, images, drafts, runtime),
+                    'image_removal': True, 'version_management': True,
                     'saved_version_actions': True, 'duplicate_run_guards': True, 'following_classifiers': True, 'image_details': True,
-                    'study_workflows': self.workflows.records(catalog), 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
+                    'study_workflows': workflows, 'basic_studies': True, 'guided_training': True, 'basic_training_rows': True, 'training_set_names': True, 'study_grouping': True, 'rebuild_training_sets': True, 'study_archives': True, 'output_archives': True,
                     'phase_groups': True, 'classifier_reuse': True, 'basic_workspace': True, 'study_removal': True, 'deleted_studies': [
                         {**copy.deepcopy(value), 'mode': self.store.index.get('study_workflows', {}).get(key, {}).get('mode', 'advanced')}
                         for key, value in deleted.items()],

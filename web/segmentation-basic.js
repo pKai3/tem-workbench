@@ -93,6 +93,11 @@
   const classifierPicker=SegmentationClassifierPicker.mount({context,api,flush,refresh});
   const imageGroups=()=>context().workflow?.mode==='basic'?setup.groups():SegmentationImport.groupImages(context().images);
   const rows=()=>context().workflow?.classifier_rows||[];
+  // A running older engine cannot serve newly added assets until restart.
+  // Keep its existing training workflow usable while displaying that need.
+  const memoryApi=window.SegmentationMemory||{stamp:()=>'',mount:({host})=>({update(){host.hidden=false;host.textContent='Restart Workbench for RAM estimates';host.className='hint'},confirm:async()=>true})};
+  const memoryUI=memoryApi.mount({host:$('training-memory'),openSettings:()=>{$('runtime-open').click();$('memory_gb').focus()}});
+  const memoryRows=items=>items.map(row=>({...row,name:rowName(row,rows().findIndex(r=>r.id===row.id))}));
   function activeRow(){return rows().find(r=>r.id===focusedRow&&r.source!=='saved')||rows().find(r=>r.source!=='saved'&&r.training_images.includes(context().sid))}
   async function update(body){const w=context().workflow;if(!context().config.basic_training_rows)throw new Error('Restart Workbench after Fiji jobs finish to enable training rows.');return api('basic-row',{project:w.project,name:w.name,...body})}
   async function prepareInitial(){
@@ -113,10 +118,16 @@
   renameForm.onsubmit=async event=>{event.preventDefault();renameSave.disabled=true;try{if(renameTarget.scope!==scope)throw new Error('The study changed. Reopen Rename in the selected study.');if(!context().config.training_set_names)throw new Error('Restart Workbench after Fiji jobs finish to enable training-set renaming.');await update({row:renameTarget.row,revision:renameTarget.revision,row_name:renameInput.value});renameDialog.close();await refresh()}catch(e){renameError.textContent=e.message}finally{renameSave.disabled=false}};
   async function label(row,id){const generation=++navigationEpoch,key=scope;focusedRow=row.id;await flush();if(generation!==navigationEpoch||key!==scope)return;await openImage(id||rowState(row,context().config).missing[0]||row.training_images[0]);if(generation!==navigationEpoch||key!==scope)return;setMode('train');renderGuide()}
   async function trainAll(){
-   if(requireFiji()||busy)return;const requestedScope=scope;await flush();await refresh();if(requestedScope!==scope)return;const c=context(),key=scope,plan=planState(rows(),c.config);if(!c.config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable the guided training workflow.');
-   if(!plan.trainable.length&&!plan.reviewable.length){$('basic-training-notice').textContent=plan.states.every(s=>s.matches)?'All classifiers are current. Add more strokes or change settings to refine them.':'Add examples to every selected training image and cover all classes.';return}
-   busy=true;render(true);let queued=0,reused=0,previews=0;
+   if(requireFiji()||busy)return;busy=true;const requestedScope=scope;let queued=0,reused=0,previews=0;
    try{
+    await flush();await refresh();if(requestedScope!==scope)return;const c=context(),key=scope,plan=planState(rows(),c.config);if(!c.config.guided_training)throw new Error('Restart Workbench after Fiji jobs finish to enable the guided training workflow.');
+    if(!plan.trainable.length&&!plan.reviewable.length){$('basic-training-notice').textContent=plan.states.every(s=>s.matches)?'All classifiers are current. Add more strokes or change settings to refine them.':'Add examples to every selected training image and cover all classes.';return}
+    render(true);
+    const estimateRows=memoryRows(plan.trainable.map(s=>s.row)),estimateStamp=memoryApi.stamp(estimateRows,c.config);
+    if(!await memoryUI.confirm(estimateRows,c.config))return;
+    await refresh();if(scope!==key)return;
+    const latest=context(),latestRows=memoryRows(planState(rows(),latest.config).trainable.map(s=>s.row));
+    if(latest.memoryPending||estimateStamp!==memoryApi.stamp(latestRows,latest.config))throw new Error('Training inputs or Fiji settings changed. Review them, then click Train again for an updated RAM estimate.');
     for(const s of plan.trainable){
      if(scope!==key)break;
      const result=await api('run',{study:s.row.training_images[0],action:'train',basic_row:s.row.id,training_images:s.row.training_images,label:rowName(s.row,rows().findIndex(r=>r.id===s.row.id)),settings:c.config.image_status[s.row.training_images[0]].training.settings});
@@ -211,6 +222,8 @@
    $('train').textContent='Train classifiers';$('train').title=plan.trainable.length+' sets need training; unchanged classifiers are reused';$('train').disabled=busy||(!plan.trainable.length&&!plan.reviewable.length);if(plan.reviewable.length&&!plan.trainable.length){$('train').textContent='Generate training previews';$('train').title='Reuse trained classifiers to restore missing review overlays.'}
    const apply=$('basic-apply-classifiers'),n=plan.applicable.length;apply.disabled=busy||!n;apply.textContent=n===plan.total&&n?'Apply classifiers':'Apply '+n+' of '+plan.total+' classifiers';apply.className=n===plan.total&&n?'seg-train-button':'seg-older-action';apply.title=n<plan.total?'Other sets need training or application targets. Only ready classifiers will run.':'All training sets are current.';
    $('basic-readiness').textContent=n<plan.total?(plan.total-n)+' sets need training or targets':'';
+   const estimateRows=plan.trainable.length?plan.trainable.map(s=>s.row):row?[row]:[];
+   memoryUI.update(memoryRows(estimateRows),c.config,c.memoryPending);
   }
   async function labelImage(row){if(row)await label(row,row.training_images[0])}
   function render(force=false){

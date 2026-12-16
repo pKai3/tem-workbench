@@ -733,6 +733,10 @@ class SegmentationTests(unittest.TestCase):
         row=service.api('basic-row',dict(project='project',name='Plan',training_images=[self.sid,other['id']],apply_images=[other['id']]))
         service.jobs.clear()
         self.assertEqual(row['training_images'],[self.sid,other['id']])
+        estimate=service.status()['training_memory'][row['id']]
+        self.assertTrue(estimate['available'])
+        self.assertEqual(estimate['training_images'],2)
+        self.assertEqual(estimate['largest_pixels'],24*20)
         with self.assertRaisesRegex(ValueError,'another window'):service.api('basic-row',dict(project='project',name='Plan',row=row['id'],revision=0,apply_images=[]))
         with self.assertRaisesRegex(ValueError,'distinct active'):service.api('basic-row',dict(project='project',name='Plan',row=row['id'],revision=row['revision'],apply_images=['unknown']))
         with patch.object(service,'configuration',return_value={'available':True,'threads':2}):
