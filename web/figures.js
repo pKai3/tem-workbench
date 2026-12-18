@@ -448,19 +448,19 @@
   const saved=()=>slot.trim_px?{left:0,right:0,top:0,bottom:0,...slot.trim_px}:null;
   const pointIn=(p,trim)=>trim&&p.x>trim.left&&p.x<width-trim.right&&p.y>trim.top&&p.y<height-trim.bottom;
   let drag=null,disposed=false;
-  const point=event=>cropPoint(event,frame.getBoundingClientRect(),width,height,fullHeight);
+  const sourcePoint=event=>cropPoint(event,frame.getBoundingClientRect(),width,height,fullHeight);
   const next=(from,p)=>from.initial?moveCrop(from.initial,p.x-from.start.x,p.y-from.start.y):
    cropEdges(from.start,p,width,height,from.aspect);
   frame.onpointerdown=event=>{
    if(event.button!==0||drag)return;
-   const start=point(event),initial=saved();
+   const start=sourcePoint(event),initial=saved();
    if(start.y>=height)return;
    drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY,
     initial:pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:Number(ratio.value)};
    frame.setPointerCapture(event.pointerId);event.preventDefault();
   };
   frame.onpointermove=event=>{
-   const at=point(event);
+   const at=sourcePoint(event);
    if(drag?.pointer===event.pointerId)paint(next(drag,at));
    else if(!drag)frame.style.cursor=pointIn(at,saved())&&!event.shiftKey?'move':'crosshair';
   };
@@ -472,7 +472,7 @@
    const from=drag;drag=null;
    const dx=Math.abs(event.clientX-from.x),dy=Math.abs(event.clientY-from.y);
    if((from.initial?Math.max(dx,dy):Math.min(dx,dy))<3){paint(saved());return}
-   const trim=next(from,point(event));
+   const trim=next(from,sourcePoint(event));
    if(!trim){paint(saved());return}
    if(Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
    paint(saved());onApply();
