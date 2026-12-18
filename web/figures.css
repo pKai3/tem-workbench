@@ -136,3 +136,14 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 #fig-scale-unit-label[hidden]{display:none}#fig-scale-unit{width:65px;min-height:25px;padding:3px 5px;font-size:11px}
 
 .fig-layout-error{grid-column:1/-1;color:#ffb86b;overflow-wrap:anywhere}
+
+
+/* Crop gestures use the same rectangle as the unscaled source preview. */
+.fig-crop-dialog{max-width:96vw;max-height:96dvh;overflow:auto;background:#121c28;color:#edf5fc;border:1px solid var(--line);border-radius:10px;padding:16px}
+.fig-crop-dialog::backdrop{background:#000b}
+.fig-crop-frame{position:relative;width:max-content;margin:auto;cursor:crosshair;touch-action:none;user-select:none;overflow:hidden}
+.fig-crop-frame img{display:block;max-width:min(88vw,1200px);max-height:72dvh;width:auto;height:auto;pointer-events:none}
+.fig-crop-excluded,.fig-crop-selection{position:absolute;pointer-events:none}
+.fig-crop-excluded{left:0;right:0;bottom:0;background:#0009}
+.fig-crop-selection{box-sizing:border-box;border:2px solid #5dd6da;outline:1px solid #111;box-shadow:0 0 0 200vmax #0007}
+.fig-panel-head button[hidden],.fig-crop-dialog [hidden]{display:none}
