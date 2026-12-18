@@ -1291,6 +1291,27 @@ def estimate_png_size(recipe, *, dm_reader=None):
             'height': canvas_height, 'exact': False}
 
 
+def _colour_value(slot, key, default, low, high):
+    value = slot.get(key, default)
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+            not math.isfinite(value) or not low <= value <= high):
+        raise ValueError(f'{key.title()} must be between {low:g} and {high:g}.')
+    return value
+
+
+def _white_balance(image, slot):
+    """Display RGB correction only; never change source pixels or calibration."""
+    warmth = _colour_value(slot, 'warmth', 0, -100, 100)
+    tint = _colour_value(slot, 'tint', 0, -100, 100)
+    if warmth == tint == 0:
+        return image
+    t, m = warmth / 200, tint / 200
+    gains = (2 ** (t + m / 2), 2 ** (-m), 2 ** (-t + m / 2))
+    norm = sum(gain * weight for gain, weight in zip(gains, (.2126, .7152, .0722)))
+    return image.point([min(255, round(value * gain / norm))
+                        for gain in gains for value in range(256)])
+
+
 def _adjust_tone(image, slot, target):
     image = match_tone(image, target)
     brightness, contrast = float(slot.get('brightness', 1)), float(slot.get('contrast', 1))
@@ -1301,6 +1322,13 @@ def _adjust_tone(image, slot, target):
         image = ImageEnhance.Contrast(image).enhance(contrast)
     if brightness != 1:
         image = ImageEnhance.Brightness(image).enhance(brightness)
+    midtones = _colour_value(slot, 'midtones', 1, .5, 2)
+    if midtones != 1:
+        curve = [round(255 * (value / 255) ** (1 / midtones)) for value in range(256)]
+        image = image.point(curve * 3)
+    saturation = _colour_value(slot, 'saturation', 1, 0, 2)
+    if saturation != 1:
+        image = ImageEnhance.Color(image).enhance(saturation)
     return image
 
 
@@ -1369,6 +1397,7 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
     height = math.ceil(width / aspect)
     if image.size != (width, height) or box != (0, 0, image.width, image.height):
         image = image.resize((width, height), Image.Resampling.LANCZOS, box=box)
+    image = _white_balance(image, slot)
     if raw_only:
         return image
     image = _adjust_tone(image, slot, tone_target)

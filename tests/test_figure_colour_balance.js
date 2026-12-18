@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const app=fs.readFileSync('web/figures.js','utf8');
+let edits=0;
+const context={changed(){edits++},document:{createElement(tag){
+ return {tag,children:[],append(...items){this.children.push(...items)},setAttribute(k,v){this[k]=v}};
+}}};
+vm.createContext(context);
+vm.runInContext(app.slice(app.indexOf(' function panelColourControls('),app.indexOf(' function cropPoint(')),context);
+const slot={warmth:15,saturation:.5,brightness:1.2},controls=context.panelColourControls(slot);
+const sliders=new Map(controls.children.filter(c=>c.tag==='label').map(c=>[c.children[1]['aria-label'],c.children[1]]));
+assert.equal(sliders.get('Warmth').value,15);
+assert.equal(sliders.get('Saturation').value,.5);
+assert.equal(sliders.get('Tint').value,0);
+sliders.get('Tint').value='20';sliders.get('Tint').oninput();
+assert.equal(slot.tint,20);assert.equal(edits,1);
+sliders.get('Midtones').value='1.25';sliders.get('Midtones').oninput();
+assert.equal(slot.midtones,1.25);
+controls.children.find(c=>c.tag==='button').onclick();
+assert.deepEqual(slot,{brightness:1.2});
+assert.equal(sliders.get('Tint').value,0);
+assert.equal(sliders.get('Midtones').value,1);
+assert.equal(edits,3);
+console.log('Panel colour controls update the recipe live and reset without changing other edits.');

@@ -376,6 +376,35 @@
   input.addEventListener(type==='range'||live?'input':'change',()=>onchange(input.value));label.append(input);parent.append(label);
   return input;
  }
+ function panelColourControls(slot){
+  const group=document.createElement('fieldset');group.className='fig-panel-colour';
+  const title=document.createElement('legend');title.textContent='Image colour & tone';group.append(title);
+  const controls=[];
+  for(const [key,label,min,max,step,neutral,help] of [
+   ['warmth','Warmth',-100,100,1,0,'Left: cooler (blue). Right: warmer (amber).'],
+   ['tint','Tint',-100,100,1,0,'Left: greener. Right: more magenta.'],
+   ['saturation','Saturation',0,2,.05,1,'0 gives greyscale; 1 keeps the original saturation.'],
+   ['midtones','Midtones',.5,2,.05,1,'Below 1 darkens midtones; above 1 lifts them without moving black or white.']
+  ]){
+   const entry=document.createElement('label');entry.title=help;
+   const caption=document.createElement('span');caption.textContent=label;
+   const slider=document.createElement('input');slider.type='range';slider.min=min;slider.max=max;
+   slider.step=step;slider.value=slot[key]??neutral;slider.setAttribute('aria-label',label);
+   const display=document.createElement('output');
+   const refresh=()=>{display.textContent=neutral===1?`${Number(slider.value).toFixed(2)}×`:String(slider.value)};
+   slider.oninput=()=>{const value=Number(slider.value);
+    if(value===neutral)delete slot[key];else slot[key]=value;
+    refresh();changed();
+   };
+   refresh();controls.push({key,slider,refresh,neutral});entry.append(caption,slider,display);group.append(entry);
+  }
+  const reset=document.createElement('button');reset.type='button';reset.textContent='Reset colour & midtones';
+  reset.onclick=()=>{
+   for(const {key,slider,neutral,refresh} of controls){delete slot[key];slider.value=neutral;refresh()}
+   changed();
+  };group.append(reset);
+  return group;
+ }
  function cropPoint(event,bounds,width,height,fullHeight){
   return {
    x:Math.max(0,Math.min(width,(event.clientX-bounds.left)*width/bounds.width)),
@@ -912,6 +941,7 @@
     if(value&&next>=.25&&next<=3){slot.brightness=next;changed()}}, {min:'0.25',max:'3',step:'0.05'},true);
    inputField(fields,'Contrast ×','number',slot.contrast??1,value=>{const next=Number(value);
     if(value&&next>=.25&&next<=3){slot.contrast=next;changed()}}, {min:'0.25',max:'3',step:'0.05'},true);
+   fields.append(panelColourControls(slot));
    const sharpnessControl=document.createElement('div');sharpnessControl.className='fig-panel-sharpness';
    const sharpnessChoice=document.createElement('label');const sharpnessCheck=document.createElement('input');
    sharpnessCheck.type='checkbox';sharpnessCheck.checked=slot.sharpness!=null;

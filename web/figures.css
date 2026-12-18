@@ -157,3 +157,10 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 .fig-crop-corner[data-crop-corner=ne]{right:0;top:0;cursor:nesw-resize}
 .fig-crop-corner[data-crop-corner=sw]{left:0;bottom:0;cursor:nesw-resize}
 .fig-crop-corner[data-crop-corner=se]{right:0;bottom:0;cursor:nwse-resize}
+
+.fig-panel-colour{grid-column:1/-1;margin:8px 0 0;padding:6px 8px;min-width:0;border:1px solid var(--line);border-radius:6px}
+.fig-panel-colour legend{font-size:11px;padding:0 4px}
+.fig-panel-colour label{display:grid;grid-template-columns:4.8em minmax(55px,1fr) 3em;align-items:center;gap:4px;font-size:11px}
+.fig-panel-colour input[type=range]{width:100%;min-width:0;margin:0}
+.fig-panel-colour output{text-align:right;font-variant-numeric:tabular-nums}
+.fig-panel-colour button{margin-top:5px;min-height:27px;padding:3px 7px;font-size:11px}
