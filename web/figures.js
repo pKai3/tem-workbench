@@ -576,7 +576,8 @@
     initial:corner||pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:ratios.get(ratio.value)||0};
    frame.setPointerCapture(event.pointerId);event.preventDefault();
   };
-  const dragAngle=(from,event)=>from.angle+
+  // Dragging the crop frame is equivalent to turning the image the other way.
+  const dragAngle=(from,event)=>from.angle-
    (Math.atan2(event.clientY-from.cy,event.clientX-from.cx)-from.bearing)*180/Math.PI;
   frame.onpointermove=event=>{
    if(drag?.rotation&&drag.pointer===event.pointerId){rotateTo(dragAngle(drag,event),true);return}

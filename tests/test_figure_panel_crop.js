@@ -94,7 +94,7 @@ const plain=value=>JSON.parse(JSON.stringify(value));
  startTurn();
  const editCount=edits;
  turnFrame.onpointermove(pointer(110,26));
- assert.match(turnImage.style.transform,/^rotate\([1-9]/);
+ assert.match(turnImage.style.transform,/^rotate\(-[1-9]/,'Clockwise crop drag turns the image counterclockwise');
  assert.equal(slot.rotation_deg,undefined,'Dragging previews rotation without saving');
  assert.deepEqual(plain(slot.trim_px),{left:25,top:10,right:100,bottom:60});
  turnFrame.onpointercancel(pointer(110,26));
