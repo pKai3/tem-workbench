@@ -399,6 +399,26 @@
   dy=Math.max(-trim.top,Math.min(trim.bottom,Math.round(dy)));
   return {left:trim.left+dx,right:trim.right-dx,top:trim.top+dy,bottom:trim.bottom-dy};
  }
+ function reframeCrop(trim,width,height,aspect){
+  if(!trim||!aspect)return trim;
+  const w=width-trim.left-trim.right,h=height-trim.top-trim.bottom;
+  if(w<=0||h<=0)return trim;
+  const nextWidth=Math.min(w,h*aspect),nextHeight=nextWidth/aspect;
+  const x=trim.left+(w-nextWidth)/2,y=trim.top+(h-nextHeight)/2;
+  return cropEdges({x,y},{x:x+nextWidth,y:y+nextHeight},width,height)||trim;
+ }
+ function resizeCrop(trim,corner,p,width,height,aspect){
+  const left=corner.endsWith('w'),top=corner.startsWith('n');
+  const anchor={x:left?width-trim.right:trim.left,y:top?height-trim.bottom:trim.top};
+  const sx=left?-1:1,sy=top?-1:1;
+  let dx=Math.max(0,(p.x-anchor.x)*sx),dy=Math.max(0,(p.y-anchor.y)*sy);
+  if(aspect){
+   const availableX=left?anchor.x:width-anchor.x,availableY=top?anchor.y:height-anchor.y;
+   dx=Math.min(availableX,availableY*aspect,(dx+dy/aspect)/(1+1/(aspect*aspect)));
+   dy=dx/aspect;
+  }
+  return cropEdges(anchor,{x:anchor.x+sx*dx,y:anchor.y+sy*dy},width,height);
+ }
  let closeInlineCrop=null;
  function setPanelSection(dialog,section){
   if(section)dialog.dataset.section=section;else delete dialog.dataset.section;
@@ -424,8 +444,9 @@
   const tools=document.createElement('div');tools.className='fig-inline-crop-tools';
   const ratioLabel=document.createElement('label');ratioLabel.textContent='Crop ratio';
   const ratio=document.createElement('select');
-  for(const [label,value] of [['Free',0],['Panel',panelRatio],['1:1',1],['4:3',4/3],['16:9',16/9],['3:2',1.5]])
-   ratio.add(new Option(label,String(value)));
+  const ratios=new Map([['Free',0],['Panel',panelRatio],['1:1',1],['4:3',4/3],['16:9',16/9],['3:2',1.5]]);
+  for(const key of ratios.keys())ratio.add(new Option(key,key));
+  ratio.value=ratios.has(slot.crop_ratio)?slot.crop_ratio:'Free';
   ratioLabel.append(ratio);
   const done=document.createElement('button');done.type='button';done.textContent='Done';
   tools.append(ratioLabel,done);
@@ -437,6 +458,10 @@
   const excluded=document.createElement('div');excluded.className='fig-crop-excluded';
   excluded.style.top=`${100*height/fullHeight}%`;excluded.hidden=height===fullHeight;
   const box=document.createElement('div');box.className='fig-crop-selection';
+  for(const corner of ['nw','ne','sw','se']){
+   const handle=document.createElement('span');handle.dataset.cropCorner=corner;
+   handle.className='fig-crop-corner';handle.setAttribute('aria-hidden','true');box.append(handle);
+  }
   const paint=trim=>{
    box.hidden=!trim||!Object.values(trim).some(Boolean);
    if(!trim)return;
@@ -449,19 +474,29 @@
   const pointIn=(p,trim)=>trim&&p.x>trim.left&&p.x<width-trim.right&&p.y>trim.top&&p.y<height-trim.bottom;
   let drag=null,disposed=false;
   const sourcePoint=event=>cropPoint(event,frame.getBoundingClientRect(),width,height,fullHeight);
-  const next=(from,p)=>from.initial?moveCrop(from.initial,p.x-from.start.x,p.y-from.start.y):
+  const next=(from,p)=>from.corner?resizeCrop(from.initial,from.corner,p,width,height,from.aspect):
+   from.initial?moveCrop(from.initial,p.x-from.start.x,p.y-from.start.y):
    cropEdges(from.start,p,width,height,from.aspect);
+  const apply=trim=>{
+   if(trim&&Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
+   paint(saved());onApply();
+  };
+  ratio.onchange=()=>{
+   const aspect=ratios.get(ratio.value)||0;
+   if(aspect)slot.crop_ratio=ratio.value;else delete slot.crop_ratio;
+   apply(reframeCrop(saved(),width,height,aspect));
+  };
   frame.onpointerdown=event=>{
    if(event.button!==0||drag)return;
-   const start=sourcePoint(event),initial=saved();
-   if(start.y>=height)return;
-   drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY,
-    initial:pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:Number(ratio.value)};
+   const start=sourcePoint(event),initial=saved(),corner=initial?event.target?.dataset?.cropCorner:null;
+   if(start.y>=height&&!corner)return;
+   drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY,corner,
+    initial:corner||pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:ratios.get(ratio.value)||0};
    frame.setPointerCapture(event.pointerId);event.preventDefault();
   };
   frame.onpointermove=event=>{
    const at=sourcePoint(event);
-   if(drag?.pointer===event.pointerId)paint(next(drag,at));
+   if(drag?.pointer===event.pointerId)paint(next(drag,at)||saved());
    else if(!drag)frame.style.cursor=pointIn(at,saved())&&!event.shiftKey?'move':'crosshair';
   };
   frame.onpointercancel=frame.onlostpointercapture=event=>{
@@ -474,8 +509,7 @@
    if((from.initial?Math.max(dx,dy):Math.min(dx,dy))<3){paint(saved());return}
    const trim=next(from,sourcePoint(event));
    if(!trim){paint(saved());return}
-   if(Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
-   paint(saved());onApply();
+   apply(trim);
   };
   const fit=()=>{
    if(disposed||!image.naturalWidth||!area.clientWidth||!area.clientHeight)return;
@@ -498,7 +532,7 @@
    const result=await api('figures/original',{path:slot.path});if(disposed)return;
    image.onload=()=>{
     if(disposed)return;fit();frame.focus();
-    note.textContent='Drag to draw. Drag inside the box to move; Shift-drag redraws. Release to apply.';
+    note.textContent='Drag to draw, move inside the box, or resize from a corner. Shift-drag redraws. Release to apply.';
    };
    image.onerror=()=>{if(!disposed)note.textContent='Could not display the source image.'};
    image.src=result.image;

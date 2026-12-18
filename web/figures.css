@@ -151,3 +151,9 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 .fig-crop-excluded{left:0;right:0;bottom:0;background:#5558}
 .fig-crop-selection{box-sizing:border-box;border:2px solid #5dd6da;outline:1px solid #111;box-shadow:0 0 0 200vmax #5558}
 .fig-view-actions button[hidden],.fig-inline-crop [hidden]{display:none}
+
+.fig-crop-corner{position:absolute;width:14px;height:14px;box-sizing:border-box;background:#5dd6da;border:1px solid #121c28;pointer-events:auto}
+.fig-crop-corner[data-crop-corner=nw]{left:0;top:0;cursor:nwse-resize}
+.fig-crop-corner[data-crop-corner=ne]{right:0;top:0;cursor:nesw-resize}
+.fig-crop-corner[data-crop-corner=sw]{left:0;bottom:0;cursor:nesw-resize}
+.fig-crop-corner[data-crop-corner=se]{right:0;bottom:0;cursor:nwse-resize}
