@@ -171,11 +171,19 @@
    return result;
   }catch(error){if(revision===reconnectVersion)$('fig-reconnect-status').textContent=error.message}
  }
+ function specimenSize(slot,target=recipe){
+  const width=Number(slot.width),height=(typeof slot.crop_metadata==='boolean'?slot.crop_metadata:target.crop_metadata)
+   ?Number(slot.content_height||slot.height):Number(slot.height);
+  return [width,height];
+ }
+ function croppedSize(slot,target=recipe){
+  const [width,height]=specimenSize(slot,target),trim=slot.trim_px||{};
+  return [width-(trim.left||0)-(trim.right||0),height-(trim.top||0)-(trim.bottom||0)];
+ }
  function exportGeometry(){
   const ratios=recipe.slots.filter(slot=>slot.path).map(slot=>{
-   const height=(typeof slot.crop_metadata==='boolean'?slot.crop_metadata:recipe.crop_metadata)
-    ?Number(slot.content_height||slot.height):Number(slot.height);
-   return Number(slot.width)>0&&height>0?Number(slot.width)/height:null;
+   const [width,height]=croppedSize(slot);
+   return width>0&&height>0?width/height:null;
   }).filter(value=>value&&Number.isFinite(value)).sort((a,b)=>a-b);
   const middle=Math.floor(ratios.length/2);
   const aspect=recipe.aspect==='auto'?(ratios.length?(ratios.length%2?ratios[middle]:(ratios[middle-1]+ratios[middle])/2):4/3):Number(recipe.aspect);
@@ -183,9 +191,8 @@
   let nativeWidth=1000;
   for(const slot of recipe.slots){
    if(!slot.path)continue;
-   const height=(typeof slot.crop_metadata==='boolean'?slot.crop_metadata:recipe.crop_metadata)
-    ?Number(slot.content_height||slot.height):Number(slot.height);
-   const zoom=slot.fit==='fit'?1:Number(slot.zoom||1),width=Number(slot.width);
+   const [width,height]=croppedSize(slot);
+   const zoom=slot.fit==='fit'?1:Number(slot.zoom||1);
    if(!Number.isFinite(width)||!Number.isFinite(height)||!Number.isFinite(zoom)||width<=0||height<=0||zoom<=0)return null;
    const rs=slot.row_span??1,cs=slot.column_span??1,extent=slot.fit==='fit'?Math.max:Math.min;
    nativeWidth=Math.max(nativeWidth,Math.ceil(extent((width/zoom-(cs-1)*recipe.image_padding)/cs,(height/zoom-(rs-1)*recipe.image_padding)*aspect/rs)));
@@ -195,7 +202,7 @@
   const width=recipe.columns*panelWidth+(recipe.columns+1)*margin;
   const rows=Math.ceil(recipe.slots.length/recipe.columns);
   const height=rows*panelHeight+(rows+1)*margin;
-  return {width,height,pixels:width*height};
+  return {width,height,pixels:width*height,panelWidth};
  }
  function fileSize(bytes){return bytes>=1e9?`${(bytes/1e9).toFixed(1)} GB`:bytes>=1e6?`${(bytes/1e6).toFixed(1)} MB`:`${Math.round(bytes/1e3)} kB`}
  function updateExportEstimate(){
@@ -369,6 +376,35 @@
   input.addEventListener(type==='range'||live?'input':'change',()=>onchange(input.value));label.append(input);parent.append(label);
   return input;
  }
+ function panelCropControls(slot){
+  const cropPanel=document.createElement('details');cropPanel.className='fig-panel-crop';
+  cropPanel.open=Object.values(slot.trim_px||{}).some(Boolean);
+  const cropTitle=document.createElement('summary');cropTitle.textContent='Crop panel';cropPanel.append(cropTitle);
+  const trimFields=document.createElement('div');trimFields.className='fig-panel-fields';
+  const trimInputs={};
+  const cropNote=document.createElement('p');cropNote.className='hint';cropNote.setAttribute('role','status');
+  const refreshCrop=()=>{
+   const [width,height]=croppedSize(slot);
+   cropNote.textContent=`${width} × ${height} source px kept. Original unchanged.`;
+  };
+  for(const edge of ['left','top','right','bottom']){
+   trimInputs[edge]=inputField(trimFields,`Trim ${edge} (px)`,'number',slot.trim_px?.[edge]??0,value=>{
+    const next={...slot.trim_px,[edge]:value===''?0:Number(value)};
+    const [width,height]=specimenSize(slot);
+    if(!Number.isSafeInteger(next[edge])||next[edge]<0||
+      (next.left||0)+(next.right||0)>=width||(next.top||0)+(next.bottom||0)>=height){
+     trimInputs[edge].value=slot.trim_px?.[edge]??0;
+     cropNote.textContent='Crop must leave some of the image visible.';return;
+    }
+    if(Object.values(next).some(Boolean))slot.trim_px=next;else delete slot.trim_px;
+    trimInputs[edge].value=next[edge];refreshCrop();changed();
+   },{min:'0',step:'1'});
+  }
+  const resetCrop=document.createElement('button');resetCrop.type='button';resetCrop.textContent='Reset crop';
+  resetCrop.onclick=()=>{delete slot.trim_px;for(const input of Object.values(trimInputs))input.value=0;refreshCrop();changed()};
+  refreshCrop();cropPanel.append(trimFields,resetCrop,cropNote);
+  return {element:cropPanel,refresh:refreshCrop};
+ }
  function panelDisplayName(slot){
   if(isPlaceholder(slot))return `Placeholder · ${slot.placeholder?.title||'Not acquired'}`;
   if(!slot.path)return 'Empty slot';
@@ -430,6 +466,8 @@
   if(!svg||!image)return;
   const slot=recipe.slots[selectedPanel],items=slot.annotations||[];
   const viewHeight=1000*(image.naturalHeight||750)/(image.naturalWidth||1000);
+  const span=slot.column_span??1,base=exportGeometry()?.panelWidth||1000;
+  const visual=1000/(span+(span-1)*recipe.image_padding/base);
   svg.setAttribute('viewBox',`0 0 1000 ${viewHeight}`);svg.replaceChildren();
   const measure=document.createElement('canvas').getContext('2d');
   items.forEach((item,index)=>{
@@ -437,7 +475,7 @@
    if(item.type==='arrow'){
     const x1=item.x1*1000,y1=item.y1*viewHeight,x2=item.x2*1000,y2=item.y2*viewHeight;
     const distance=Math.hypot(x2-x1,y2-y1)||1,ux=(x2-x1)/distance,uy=(y2-y1)/distance;
-    const stroke=Math.max(2,Number(item.width||3)*1000/320),head=Math.min(distance*.55,Math.max(stroke*3,26)),wing=head*.42;
+    const stroke=Math.max(2,Number(item.width||3)*visual/320),head=Math.min(distance*.55,Math.max(stroke*3,visual*.026)),wing=head*.42;
     const bx=x2-ux*head,by=y2-uy*head;
     group.append(svgNode('line',{x1,y1,x2:x2-ux*head*.8,y2:y2-uy*head*.8,stroke:item.color,'stroke-width':stroke,'stroke-linecap':'round'}));
     group.append(svgNode('polygon',{points:`${x2},${y2} ${bx-uy*wing},${by+ux*wing} ${bx+uy*wing},${by-ux*wing}`,fill:item.color}));
@@ -445,16 +483,16 @@
     if(index===selectedAnnotation)for(const [handle,x,y] of [['start',x1,y1],['end',x2,y2]])
      group.append(svgNode('circle',{cx:x,cy:y,r:9,fill:'#fff',stroke:'#111','stroke-width':2,'data-annotation':index,'data-handle':handle}));
    }else if(item.type==='text'){
-    const size=Number(item.size||30)*1000/320,small=size*.68;
+    const size=Number(item.size||30)*visual/320,small=size*.68;
     let x=item.x*1000,y=item.y*viewHeight;
     for(const atom of annotationAtoms(item.text||'')){
      const base=svgNode('text',{x,y,'font-size':size,'font-family':'system-ui, sans-serif','font-weight':600,
-      'dominant-baseline':'text-before-edge',fill:item.color,stroke:'#000','stroke-width':Math.max(2,1000/640),'paint-order':'stroke'});
+      'dominant-baseline':'text-before-edge',fill:item.color,stroke:'#000','stroke-width':Math.max(2,visual/640),'paint-order':'stroke'});
      base.textContent=atom.base;group.append(base);
      measure.font=`600 ${size}px system-ui`;const after=x+measure.measureText(atom.base).width;
      let extra=0;for(const [key,offset] of [['sup',-.16],['sub',.47]])if(atom[key]){
       const script=svgNode('text',{x:after,y:y+size*offset,'font-size':small,'font-family':'system-ui, sans-serif','font-weight':600,
-       'dominant-baseline':'text-before-edge',fill:item.color,stroke:'#000','stroke-width':Math.max(2,1000/640),'paint-order':'stroke'});
+       'dominant-baseline':'text-before-edge',fill:item.color,stroke:'#000','stroke-width':Math.max(2,visual/640),'paint-order':'stroke'});
       script.textContent=atom[key];group.append(script);measure.font=`600 ${small}px system-ui`;
       extra=Math.max(extra,measure.measureText(atom[key]).width);
      }x=after+extra;
@@ -710,6 +748,7 @@
    const resetZoom=document.createElement('button');resetZoom.type='button';resetZoom.textContent='Reset zoom';resetZoom.onclick=()=>{slot.zoom=1;changed(true)};
    const centre=document.createElement('button');centre.type='button';centre.textContent='Centre crop';centre.onclick=()=>{slot.center_x=.5;slot.center_y=.5;changed(true)};
    viewActions.append(compare,resetZoom,centre);editPane.append(viewActions);
+   const cropControls=panelCropControls(slot);editPane.append(cropControls.element);
    const fields=document.createElement('div');fields.className='fig-panel-fields';
    inputField(fields,'Export label','text',slot.label,value=>{slot.label=value;
     title.textContent=panelDisplayName(slot);title.title=title.textContent;
@@ -755,8 +794,8 @@
     refreshSharpness();changed()};
    sharpnessSlider.oninput=()=>{slot.sharpness=Number(sharpnessSlider.value);refreshSharpness();changed()};
    refreshSharpness();sharpnessControl.append(sharpnessChoice,sharpnessValue,sharpnessSlider);fields.append(sharpnessControl);
-   const rowInput=inputField(fields,'Keep rows through','number',slot.content_height,value=>{slot.content_height=Number(value);cropSlider.value=value;updateFooter();changed()}, {min:'1',max:String(slot.height),step:'1'});
-   const cropSlider=inputField(fields,'Bottom crop','range',slot.content_height,value=>{slot.content_height=Number(value);rowInput.value=value;updateFooter();changed()}, {min:'1',max:String(slot.height),step:'1'});
+   const rowInput=inputField(fields,'Keep rows through','number',slot.content_height,value=>{slot.content_height=Number(value);cropSlider.value=value;updateFooter();cropControls.refresh();changed()}, {min:'1',max:String(slot.height),step:'1'});
+   const cropSlider=inputField(fields,'Bottom crop','range',slot.content_height,value=>{slot.content_height=Number(value);rowInput.value=value;updateFooter();cropControls.refresh();changed()}, {min:'1',max:String(slot.height),step:'1'});
    rowInput.disabled=cropSlider.disabled=!effectiveCrop();rowInput.title=slot.content_height_source||'Image pixels';
    const detect=document.createElement('button');detect.type='button';detect.textContent=native?'Reread metadata':'Re-detect footer';
    detect.title=native?'Reread the original DM4 metadata. Keep manual edits.':'Reread this image’s footer, printed bar and OCR. Keep manual metadata and crop edits.';

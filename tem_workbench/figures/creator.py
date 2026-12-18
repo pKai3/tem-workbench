@@ -723,29 +723,38 @@ def _scale_label(value_nm, unit=None):
     return f'{_scale_number(value_nm, unit)} {SCALE_UNITS[unit][0]}'
 
 
-def _figure_scale_unit(recipe):
+def _figure_scale_unit(recipe, *, base_width=None):
     mode, unit = recipe.get('scale_unit_mode', 'free'), recipe.get('scale_unit', 'um')
     if mode not in ('free', 'fixed') or not isinstance(unit, str) or unit not in SCALE_UNITS:
         raise ValueError('Choose Free or Fixed scale units and nm, µm or mm.')
     if mode == 'fixed':
         return unit
     aspect = _figure_aspect(recipe)
+    padding = recipe.get('image_padding', 36)
+    if base_width is None:
+        base_width = math.ceil(_export_panel_width(recipe.get('slots', []), aspect,
+                               recipe.get('crop_metadata', True), padding) *
+                               recipe.get('export_scale_percent', 100) / 100)
+    base_height = math.ceil(base_width / aspect)
     distances = []
     for slot in recipe.get('slots', []):
         if not slot.get('path') or slot.get('scale_mode') == 'keep':
             continue
         try:
-            width = float(slot.get('width') or 0)
-            height = float((slot.get('content_height') or slot.get('height') or 0)
-                           if _crop_metadata(slot, recipe.get('crop_metadata', True))
-                           else (slot.get('height') or 0))
+            width, height = _field_size(slot, recipe.get('crop_metadata', True))
             zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
             pixel_size = (float(slot.get('pixel_size_nm') or 0) if slot.get('scale_mode') == 'metadata'
                           else float(slot.get('scale_nm') or 0) / float(slot.get('bar_px') or 0))
             if all(math.isfinite(v) and v > 0 for v in (width, height, zoom, pixel_size)):
                 # Physical crop width is independent of preview/export resolution.
-                panel_aspect = width / height if slot.get('fit') == 'fit' else _slot_aspect(slot, aspect, recipe)
-                distances.append(_nice_bar(pixel_size * min(width, height * panel_aspect) / zoom, 1))
+                cs, rs = _span(slot, 'column_span'), _span(slot, 'row_span')
+                panel_width = cs * base_width + (cs - 1) * padding
+                panel_height = rs * base_height + (rs - 1) * padding
+                fit = slot.get('fit') == 'fit'
+                panel_aspect = width / height if fit else panel_width / panel_height
+                displayed_width = min(panel_width, max(1, math.floor(panel_height * panel_aspect))) if fit else panel_width
+                distances.append(_nice_bar(pixel_size * min(width, height * panel_aspect) / zoom,
+                                           min(1, base_width / displayed_width)))
         except (TypeError, ValueError, ZeroDivisionError):
             continue  # Uncalibrated preview panels do not choose the shared unit.
     if not distances:
@@ -793,7 +802,7 @@ def _annotation_atoms(value):
     return atoms
 
 
-def _annotations(panel, slot):
+def _annotations(panel, slot, overlay_width=None):
     annotations = slot.get('annotations', [])
     if not isinstance(annotations, list) or len(annotations) > 40:
         raise ValueError('Use at most 40 panel annotations.')
@@ -802,6 +811,7 @@ def _annotations(panel, slot):
     image = panel.convert('RGBA')
     draw = ImageDraw.Draw(image)
     width, height = image.size
+    visual = overlay_width or width
     for item in annotations:
         if not isinstance(item, dict) or item.get('type') not in ('arrow', 'text'):
             raise ValueError('Unsupported panel annotation.')
@@ -822,13 +832,13 @@ def _annotations(panel, slot):
                 raise ValueError('Arrow thickness must be between 1 and 12.') from None
             if not math.isfinite(thickness) or not 1 <= thickness <= 12:
                 raise ValueError('Arrow thickness must be between 1 and 12.')
-            stroke = max(1, round(thickness * width / 320))
+            stroke = max(1, round(thickness * visual / 320))
             x1, y1, x2, y2 = coordinates[0] * width, coordinates[1] * height, coordinates[2] * width, coordinates[3] * height
             distance = math.hypot(x2 - x1, y2 - y1)
             if distance < 1:
                 continue
             ux, uy = (x2 - x1) / distance, (y2 - y1) / distance
-            head = min(distance * .55, max(stroke * 3, width * .026))
+            head = min(distance * .55, max(stroke * 3, visual * .026))
             wing = head * .42
             base_x, base_y = x2 - ux * head, y2 - uy * head
             draw.line((round(x1), round(y1), round(base_x + ux * head * .2), round(base_y + uy * head * .2)),
@@ -843,12 +853,12 @@ def _annotations(panel, slot):
                 raise ValueError('Text size must be between 12 and 72.') from None
             if not isinstance(value, str) or len(value) > 120 or '\n' in value or not math.isfinite(size) or not 12 <= size <= 72:
                 raise ValueError('Text annotations need one line of up to 120 characters and size 12–72.')
-            pixel_size = max(10, round(size * width / 320))
+            pixel_size = max(10, round(size * visual / 320))
             base_font = _font(pixel_size, system_ui=True, semibold=True)
             script_font = _font(max(8, round(pixel_size * .68)), system_ui=True, semibold=True)
             cursor = coordinates[0] * width
             top = coordinates[1] * height
-            stroke = max(1, round(width / 640))
+            stroke = max(1, round(visual / 640))
             for atom in _annotation_atoms(value):
                 base = atom['base']
                 draw.text((round(cursor), round(top)), base, font=base_font, fill=colour,
@@ -869,16 +879,17 @@ def _badge_font(width, *, bold=False):
     return _font(max(18, round(width * 18 / 320)), system_ui=True, semibold=not bold, bold=bold)
 
 
-def _badge(panel, label, colour, reserved_right=0):
+def _badge(panel, label, colour, reserved_right=0, overlay_width=None):
     if colour is not None and (not isinstance(colour, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', colour)):
         raise ValueError('Use #RRGGBB for the panel label colour.')
     width = panel.width
-    font = _badge_font(width)
+    visual = overlay_width or width
+    font = _badge_font(visual)
     overlay = Image.new('RGBA', panel.size)
     draw = ImageDraw.Draw(overlay)
     label = str(label)[:120]
-    x = y = max(6, round(width * 5 / 320))
-    padding = max(6, round(width * 7 / 320))
+    x = y = max(6, round(visual * 5 / 320))
+    padding = max(6, round(visual * 7 / 320))
     stroke = 0
     available = max(0, width - x - 2 * padding - reserved_right)
     if draw.textbbox((0, 0), label, font=font, stroke_width=stroke)[2] > available:
@@ -890,7 +901,7 @@ def _badge(panel, label, colour, reserved_right=0):
     bounds = draw.textbbox((0, 0), label, font=font, stroke_width=stroke)
     text_width, text_height = bounds[2] - bounds[0], bounds[3] - bounds[1]
     draw.rounded_rectangle((x, y, x + text_width + 2 * padding, y + text_height + 2 * padding),
-                           radius=max(4, round(width * 4 / 320)), fill=colour or BADGE_SHADE)
+                           radius=max(4, round(visual * 4 / 320)), fill=colour or BADGE_SHADE)
     ink = _label_ink(colour) if colour else 'white'
     draw.text((x + padding - bounds[0], y + padding - bounds[1]), label, font=font,
               fill=ink, stroke_width=stroke, stroke_fill=ink)
@@ -936,20 +947,21 @@ def _metadata_layout(lines, font):
     return parts, value_width, unit_width, gap
 
 
-def _metadata_badge(panel, lines):
+def _metadata_badge(panel, lines, overlay_width=None):
     if not lines:
         return panel
     width = panel.width
-    font = _badge_font(width, bold=True)
-    padding = max(6, width // 70)
-    line_height = max(sum(font.getmetrics()), round(width * 24 / 320))
+    visual = overlay_width or width
+    font = _badge_font(visual, bold=True)
+    padding = max(6, visual // 70)
+    line_height = max(sum(font.getmetrics()), round(visual * 24 / 320))
     parts, value_width, unit_width, gap = _metadata_layout(lines, font)
     box_width = math.ceil(value_width + gap + unit_width) + 2 * padding
-    x, y = width - box_width - max(6, width // 80), max(6, width // 80)
+    x, y = width - box_width - max(6, visual // 80), max(6, visual // 80)
     overlay = Image.new('RGBA', panel.size)
     draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle((x, y, x + box_width, y + len(lines) * line_height + padding),
-                           radius=max(4, width // 160), fill=BADGE_SHADE)
+                           radius=max(4, visual // 160), fill=BADGE_SHADE)
     boundary = x + padding + value_width
     for index, (value, unit) in enumerate(parts):
         baseline = y + padding // 2 + index * line_height
@@ -976,7 +988,7 @@ def _nice_bar(nm_per_display_px, width):
     return min(candidates, key=lambda value: abs(math.log(value / target)))
 
 
-def _scale_font(width, style, label, length):
+def _scale_font(width, style, label, length, *, fixed=False):
     """Enlarge the label to fit the calibrated bar, never shorten the distance."""
     minimum, nominal = (20, 24) if style == 'plaque' else (19, 14)
     size = round(max(minimum, round(width * nominal / 320)) * SCALE_LABEL_ENLARGEMENT)
@@ -985,7 +997,7 @@ def _scale_font(width, style, label, length):
         font = _font(size, system_ui=True, bold=True)
         bounds = font.getbbox(label)
         text_width = bounds[2] - bounds[0]
-        if text_width >= required:
+        if fixed or text_width >= required:
             return font
         size = max(size + 1, math.ceil(size * required / max(1, text_width)))
 
@@ -1055,6 +1067,38 @@ def _crop_metadata(slot, figure_crop_metadata):
     return override if isinstance(override, bool) else figure_crop_metadata
 
 
+def _trim_box(trim, width, height):
+    """Source-pixel edge trims, after automatic/manual footer removal."""
+    if not isinstance(trim, dict):
+        raise ValueError('Expected panel crop edges in source pixels.')
+    left, top, right, bottom = (trim.get(edge, 0) for edge in ('left', 'top', 'right', 'bottom'))
+    if any(type(n) is not int or n < 0 for n in (left, top, right, bottom)):
+        raise ValueError('Crop edges must be non-negative whole pixels.')
+    if left + right >= width or top + bottom >= height:
+        raise ValueError('Panel crop must leave some of the image visible.')
+    return left, top, width - right, height - bottom
+
+
+def _field_size(slot, figure_crop_metadata):
+    width = float(slot.get('width') or 0)
+    height = float((slot.get('content_height') or slot.get('height') or 0)
+                   if _crop_metadata(slot, figure_crop_metadata) else (slot.get('height') or 0))
+    if 'trim_px' in slot:
+        x0, y0, x1, y1 = _trim_box(slot['trim_px'], width, height)
+        return x1 - x0, y1 - y0
+    return width, height
+
+
+def _view_box(width, height, aspect, zoom, cx, cy):
+    if not (1 <= zoom <= 20 and 0 <= cx <= 1 and 0 <= cy <= 1):
+        raise ValueError('Panel zoom and centre must be within the image.')
+    w = min(width, height * aspect) / zoom
+    h = w / aspect
+    left = min(max(cx * width - w / 2, 0), width - w)
+    top = min(max(cy * height - h / 2, 0), max(0, height - h))
+    return left, top, min(width, left + w), min(height, top + h)
+
+
 def _is_placeholder(slot):
     if slot.get('kind') != 'placeholder':
         return False
@@ -1112,10 +1156,7 @@ def _figure_aspect(recipe):
         for slot in recipe.get('slots', []):
             if not slot.get('path'):
                 continue
-            width = float(slot.get('width') or 0)
-            height = float((slot.get('content_height') or slot.get('height') or 0)
-                           if _crop_metadata(slot, recipe.get('crop_metadata', True))
-                           else (slot.get('height') or 0))
+            width, height = _field_size(slot, recipe.get('crop_metadata', True))
             if math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0:
                 ratios.append(width / height)
         return float(np.median(ratios)) if ratios else 4 / 3
@@ -1131,9 +1172,7 @@ def _export_panel_width(slots, aspect, figure_crop_metadata, padding=36):
     for slot in slots:
         if not slot.get('path'):
             continue
-        image_width = float(slot.get('width') or 0)
-        image_height = float((slot.get('content_height') or slot.get('height') or 0)
-                             if _crop_metadata(slot, figure_crop_metadata) else (slot.get('height') or 0))
+        image_width, image_height = _field_size(slot, figure_crop_metadata)
         zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
         if not all(math.isfinite(value) and value > 0 for value in (image_width, image_height, zoom)):
             raise ValueError('Reinspect each source image before full-resolution export.')
@@ -1150,7 +1189,7 @@ def _export_panel_width(slots, aspect, figure_crop_metadata, padding=36):
 
 @lru_cache(maxsize=256)
 def _sampled_png_bytes_per_pixel(path, digest, content_height, crop_metadata, aspect,
-                                 zoom, center_x, center_y, panel_width, dm_reader=None):
+                                 zoom, center_x, center_y, panel_width, dm_reader=None, trims=(0, 0, 0, 0)):
     """Measure representative final-size texture without encoding the whole figure."""
     source = _source(path)
     with _open_image(source, dm_reader) as raw:
@@ -1159,14 +1198,12 @@ def _sampled_png_bytes_per_pixel(path, digest, content_height, crop_metadata, as
         image = _display_image(raw).convert('RGB')
     if not 1 <= content_height <= image.height:
         raise ValueError('Invalid saved image-field boundary. Replace this panel.')
-    image = image.crop((0, 0, image.width, content_height if crop_metadata else image.height))
-    if not (1 <= zoom <= 20 and 0 <= center_x <= 1 and 0 <= center_y <= 1):
-        raise ValueError('Panel zoom and centre must be within the image.')
-    crop_width = min(image.width, image.height * aspect) / zoom
-    crop_height = crop_width / aspect
-    left = min(max(center_x * image.width - crop_width / 2, 0), image.width - crop_width)
-    top = min(max(center_y * image.height - crop_height / 2, 0), image.height - crop_height)
-    image = image.crop((round(left), round(top), round(left + crop_width), round(top + crop_height)))
+    field = _trim_box(dict(zip(('left', 'top', 'right', 'bottom'), trims)), image.width,
+                      content_height if crop_metadata else image.height)
+    image = image.crop(field)
+    box = _view_box(image.width, image.height, aspect, zoom, center_x, center_y)
+    image = image.resize((max(1, round(box[2] - box[0])), max(1, round(box[3] - box[1]))),
+                         Image.Resampling.LANCZOS, box=box)
     scale = panel_width / image.width
     sample_width = min(image.width, image.height, max(1, round(256 / scale)))
     target_width = max(1, round(sample_width * scale))
@@ -1240,12 +1277,14 @@ def estimate_png_size(recipe, *, dm_reader=None):
         if _digest(source) != slot.get('sha256'):
             raise ValueError(f'{source.name} changed since this panel was saved. Replace it explicitly.')
         height = int(slot.get('content_height') or slot.get('height') or 0)
-        sample_aspect = (float(slot['width']) / (height if _crop_metadata(slot, crop_metadata) else float(slot['height']))) if slot.get('fit') == 'fit' else slot_aspect
-        sample_width = min(slot_width, math.floor(slot_height * sample_aspect))
+        field_width, field_height = _field_size(slot, crop_metadata)
+        sample_aspect = field_width / field_height if slot.get('fit') == 'fit' else slot_aspect
+        sample_width = max(1, min(slot_width, math.floor(slot_height * sample_aspect)))
         rates.append(_sampled_png_bytes_per_pixel(
             slot['path'], slot.get('sha256'), height,
             _crop_metadata(slot, crop_metadata), sample_aspect, 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1)),
-            float(slot.get('center_x', .5)), float(slot.get('center_y', .5)), sample_width, dm_reader))
+            float(slot.get('center_x', .5)), float(slot.get('center_y', .5)), sample_width, dm_reader,
+            tuple(slot.get('trim_px', {}).get(edge, 0) for edge in ('left', 'top', 'right', 'bottom'))))
     # Allow for labels, bars and compression-stream variation outside sampled patches.
     estimate = round(canvas_width * canvas_height * (sum(rates) / len(rates)) * 1.05)
     return {'estimated_size_bytes': estimate, 'width': canvas_width,
@@ -1268,15 +1307,14 @@ def _adjust_tone(image, slot, target):
 def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure_sharpness=1,
            figure_crop_metadata=True, figure_scale_bar_overlay=True,
            figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None,
-           background='white'):
+           background='white', overlay_width=None):
     fit = slot.get('fit', 'fill')
     if fit not in ('fill', 'fit'):
         raise ValueError('Choose Fill space or Fit whole image.')
     height = math.ceil(width / aspect)
     image_width, image_aspect = width, aspect
     if fit == 'fit':
-        source_height = float(slot.get('content_height') or slot.get('height') or 0) if _crop_metadata(slot, figure_crop_metadata) else float(slot.get('height') or 0)
-        source_width = float(slot.get('width') or 0)
+        source_width, source_height = _field_size(slot, figure_crop_metadata)
         if source_height <= 0 or source_width <= 0:
             raise ValueError('Reinspect this image before fitting it to the panel.')
         image_aspect = source_width / source_height
@@ -1284,7 +1322,7 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
     image_slot = dict(slot, zoom=1, center_x=.5, center_y=.5) if fit == 'fit' else slot
     panel = _image_panel(image_slot, image_width, image_aspect, strict, tone_target, raw_only,
                          figure_sharpness, figure_crop_metadata, figure_scale_bar_overlay,
-                         figure_scale_bar_position, figure_scale_unit, dm_reader)
+                         figure_scale_bar_position, figure_scale_unit, dm_reader, overlay_width)
     if raw_only or panel.size == (width, height):
         return panel
     canvas = Image.new('RGB', (width, height), background)
@@ -1294,7 +1332,7 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
 
 def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure_sharpness=1,
            figure_crop_metadata=True, figure_scale_bar_overlay=True,
-           figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None):
+           figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None, overlay_width=None):
     source = _source(slot['path'])
     if _digest(source) != slot.get('sha256'):
         raise ValueError(f'{source.name} changed since this panel was saved. Replace it explicitly.')
@@ -1318,19 +1356,19 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
     bar = slot.get('bar')
     if strict and figure_scale_bar_overlay and scale_mode == 'keep' and isinstance(bar, dict) and bar.get('y', -1) >= content_height:
         raise ValueError(f'The source scale bar for {source.name} is outside the cropped field. Add a calibrated bar.')
-    image = image.crop((0, 0, image.width, content_height))
+    field = _trim_box(slot.get('trim_px', {}), image.width, content_height)
+    image = image.crop(field)
     zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
     cx, cy = float(slot.get('center_x', .5)), float(slot.get('center_y', .5))
-    if not (1 <= zoom <= 20 and 0 <= cx <= 1 and 0 <= cy <= 1):
-        raise ValueError('Panel zoom and centre must be within the image.')
-    crop_w = min(image.width, image.height * aspect) / zoom
-    crop_h = crop_w / aspect
-    left = min(max(cx * image.width - crop_w / 2, 0), image.width - crop_w)
-    top = min(max(cy * image.height - crop_h / 2, 0), image.height - crop_h)
-    image = image.crop((round(left), round(top), round(left + crop_w), round(top + crop_h)))
+    box = _view_box(image.width, image.height, aspect, zoom, cx, cy)
+    if strict and figure_scale_bar_overlay and scale_mode == 'keep' and isinstance(bar, dict) and slot.get('trim_px'):
+        x, y = bar.get('x', -1) - field[0], bar.get('y', -1) - field[1]
+        if not (box[0] <= x and box[1] <= y and x + bar.get('w', 1) <= box[2] and y + bar.get('h', 1) <= box[3]):
+            raise ValueError(f'The source scale bar for {source.name} is outside the cropped field. Add a calibrated bar.')
+    crop_w = box[2] - box[0]
     height = math.ceil(width / aspect)
-    if image.size != (width, height):
-        image = image.resize((width, height), Image.Resampling.LANCZOS)
+    if image.size != (width, height) or box != (0, 0, image.width, image.height):
+        image = image.resize((width, height), Image.Resampling.LANCZOS, box=box)
     if raw_only:
         return image
     image = _adjust_tone(image, slot, tone_target)
@@ -1355,15 +1393,16 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
     style = slot.get('scale_style', 'standard')
     if style not in ('standard', 'plaque'):
         raise ValueError('Choose a supported scale bar style.')
-    chosen_nm = _nice_bar(nm_per_display_px, width)
+    visual = overlay_width or width
+    chosen_nm = _nice_bar(nm_per_display_px, min(visual, width))
     length = round(chosen_nm / nm_per_display_px)
     if not 0 < length < width * .4:
         raise ValueError('Scale bar would not fit this panel.')
     label = _scale_label(chosen_nm, figure_scale_unit)
-    font = _scale_font(width, style, label, length)
+    font = _scale_font(visual, style, label, length, fixed=overlay_width is not None)
     draw = ImageDraw.Draw(image)
-    margin = max(16, round(width * .035))
-    bar_height = round(max(5, round(width * .008)) * 1.5)
+    margin = max(16, round(visual * .035))
+    bar_height = round(max(5, round(visual * .008)) * 1.5)
     position = slot.get('scale_position') or figure_scale_bar_position
     if position not in ('left', 'right'):
         raise ValueError('Choose Left or Right for the scale bar.')
@@ -1372,7 +1411,7 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
         label_box = draw.textbbox((0, 0), label, font=font)
         label_width = label_box[2] - label_box[0]
         label_height = label_box[3] - label_box[1]
-        inset = max(8, round(width * .018))
+        inset = max(8, round(visual * .018))
         plaque_width = max(length, label_width) + 2 * inset
         plaque_height = bar_height + label_height + 3 * inset
         plaque_x = margin if position == 'left' else width - margin - plaque_width
@@ -1384,21 +1423,22 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
                    round(plaque_y + 2 * inset + bar_height - label_box[1])),
                   label, font=font, fill='white')
         return image
-    stroke = max(2, width // 300)
+    stroke = max(2, visual // 300)
     bounds = draw.textbbox((0, 0), label, font=font, stroke_width=stroke)
     label_width = bounds[2] - bounds[0]
-    content_x = margin if position == 'left' else width - margin - label_width
-    label_x = content_x - bounds[0]
-    x = round(content_x + (label_width - length) / 2)
-    label_y = y - max(7, round(width * .008)) - bounds[3]
+    group_width = max(label_width, length) if overlay_width is not None else label_width
+    content_x = margin if position == 'left' else width - margin - group_width
+    label_x = round(content_x + (group_width - label_width) / 2) - bounds[0]
+    x = round(content_x + (group_width - length) / 2)
+    label_y = y - max(7, round(visual * .008)) - bounds[3]
     overlay = Image.new('RGBA', image.size)
     draw = ImageDraw.Draw(overlay)
-    padding = max(6, round(width * 7 / 320))
+    padding = max(6, round(visual * 7 / 320))
     draw.rounded_rectangle((min(x - 2, label_x + bounds[0]) - padding,
                             label_y + bounds[1] - padding,
                             max(x + length + 2, label_x + bounds[2]) + padding,
                             y + bar_height + 2 + padding),
-                           radius=max(4, width // 160), fill=BADGE_SHADE)
+                           radius=max(4, visual // 160), fill=BADGE_SHADE)
     draw.rectangle((x - 2, y - 2, x + length + 2, y + bar_height + 2), fill='black')
     draw.rectangle((x, y, x + length, y + bar_height), fill='white')
     draw.text((round(label_x), round(label_y)), label, font=font,
@@ -1433,7 +1473,6 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     scale_bar_position = recipe.get('scale_bar_position', 'left')
     if scale_bar_position not in ('left', 'right'):
         raise ValueError('Choose Left or Right for the figure scale bars.')
-    scale_unit = _figure_scale_unit(recipe)
     padding = int(recipe.get('image_padding', 36))
     if not 0 <= padding <= 200:
         raise ValueError('Image padding must be between 0 and 200 pixels.')
@@ -1441,6 +1480,7 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     if isinstance(scale_percent, bool) or not isinstance(scale_percent, (int, float)) or not math.isfinite(scale_percent) or not 25 <= scale_percent <= 100:
         raise ValueError('Export size must be between 25% and 100%.')
     export_width = math.ceil(_export_panel_width(slots, aspect, figure_crop_metadata, padding) * scale_percent / 100)
+    scale_unit = _figure_scale_unit(recipe, base_width=export_width)
     width = 420 if preview else export_width
     rows = math.ceil(len(slots) / columns)
     if preview and preview_width is not None:
@@ -1499,13 +1539,13 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
                            figure_sharpness=figure_sharpness, figure_crop_metadata=figure_crop_metadata,
                            figure_scale_bar_overlay=scale_bar_overlay,
                            figure_scale_bar_position=scale_bar_position,
-                           figure_scale_unit=scale_unit, dm_reader=dm_reader, background=color)
+                           figure_scale_unit=scale_unit, dm_reader=dm_reader, background=color, overlay_width=width)
             label = str(slot.get('label') or Path(slot['path']).stem)[:120]
             lines = _metadata_lines(slot, metadata_overlay)
-            reserved = _metadata_reserved(panel_width, lines)
+            reserved = _metadata_reserved(width, lines)
             if slot.get('label_visible', True):
-                panel = _badge(panel, label, slot.get('label_colour'), reserved_right=reserved)
-            figure.paste(_annotations(_metadata_badge(panel, lines), slot), (x, y))
+                panel = _badge(panel, label, slot.get('label_colour'), reserved_right=reserved, overlay_width=width)
+            figure.paste(_annotations(_metadata_badge(panel, lines, width), slot, width), (x, y))
     stream = BytesIO()
     figure.save(stream, format='PNG', dpi=(300, 300))
     return stream.getvalue(), dict(width=figure_width, height=figure_height,
@@ -1534,8 +1574,15 @@ def panel_preview(slot, aspect=4 / 3, metadata_overlay=None, recipe=None, width=
     if not recipe and aspect not in (1, 4 / 3, 16 / 9):
         raise ValueError('Choose square, 4:3 or 16:9 panels.')
     base_aspect = aspect
+    visual = width
     if recipe:
         aspect = _slot_aspect(slot, aspect, recipe)
+        padding = int(recipe.get('image_padding', 36))
+        export_width = math.ceil(_export_panel_width(recipe.get('slots', []), base_aspect,
+                                  recipe.get('crop_metadata', True), padding) *
+                                 recipe.get('export_scale_percent', 100) / 100)
+        span = _span(slot, 'column_span')
+        visual = max(1, round(width / (span + (span - 1) * padding / export_width)))
     if _is_placeholder(slot):
         stream = BytesIO()
         _placeholder_panel(slot, width, aspect).save(stream, format='PNG')
@@ -1551,13 +1598,14 @@ def panel_preview(slot, aspect=4 / 3, metadata_overlay=None, recipe=None, width=
                    figure_scale_bar_overlay=scale_bar_overlay,
                    figure_scale_bar_position=scale_bar_position,
                    figure_scale_unit=scale_unit, dm_reader=dm_reader,
-                   background='white' if not recipe or recipe.get('background', 'white') == 'white' else '#101820')
+                   background='white' if not recipe or recipe.get('background', 'white') == 'white' else '#101820',
+                   overlay_width=visual)
     lines = _metadata_lines(slot, metadata_overlay or [])
-    reserved = _metadata_reserved(width, lines)
+    reserved = _metadata_reserved(visual, lines)
     if slot.get('label_visible', True):
         panel = _badge(panel, slot.get('label') or Path(slot['path']).stem,
-                       slot.get('label_colour'), reserved_right=reserved)
-    panel = _annotations(_metadata_badge(panel, lines), slot)
+                       slot.get('label_colour'), reserved_right=reserved, overlay_width=visual)
+    panel = _annotations(_metadata_badge(panel, lines, visual), slot, visual)
     stream = BytesIO()
     panel.save(stream, format='PNG')
     return 'data:image/png;base64,' + base64.b64encode(stream.getvalue()).decode('ascii')
