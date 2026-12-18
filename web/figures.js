@@ -202,7 +202,7 @@
   const width=recipe.columns*panelWidth+(recipe.columns+1)*margin;
   const rows=Math.ceil(recipe.slots.length/recipe.columns);
   const height=rows*panelHeight+(rows+1)*margin;
-  return {width,height,pixels:width*height,panelWidth};
+  return {width,height,pixels:width*height,panelWidth,panelHeight};
  }
  function fileSize(bytes){return bytes>=1e9?`${(bytes/1e9).toFixed(1)} GB`:bytes>=1e6?`${(bytes/1e6).toFixed(1)} MB`:`${Math.round(bytes/1e3)} kB`}
  function updateExportEstimate(){
@@ -382,33 +382,58 @@
    y:Math.max(0,Math.min(height,(event.clientY-bounds.top)*fullHeight/bounds.height))
   };
  }
- function cropEdges(first,last,width,height){
-  const x0=Math.round(Math.min(first.x,last.x)),x1=Math.round(Math.max(first.x,last.x));
-  const y0=Math.round(Math.min(first.y,last.y)),y1=Math.round(Math.max(first.y,last.y));
+ function cropEdges(first,last,width,height,aspect=0){
+  let dx=last.x-first.x,dy=last.y-first.y;
+  if(aspect){
+   const w=Math.min(Math.abs(dx),Math.abs(dy)*aspect);
+   dx=Math.sign(dx)*w;dy=Math.sign(dy)*w/aspect;
+  }
+  const x=Math.round(first.x+dx),y=Math.round(first.y+dy);
+  const x0=Math.min(Math.round(first.x),x),x1=Math.max(Math.round(first.x),x);
+  const y0=Math.min(Math.round(first.y),y),y1=Math.max(Math.round(first.y),y);
   if(x1<=x0||y1<=y0)return null;
   return {left:x0,top:y0,right:width-x1,bottom:height-y1};
  }
- function panelCropActions(slot,host){
+ function moveCrop(trim,dx,dy){
+  dx=Math.max(-trim.left,Math.min(trim.right,Math.round(dx)));
+  dy=Math.max(-trim.top,Math.min(trim.bottom,Math.round(dy)));
+  return {left:trim.left+dx,right:trim.right-dx,top:trim.top+dy,bottom:trim.bottom-dy};
+ }
+ let closeInlineCrop=null;
+ function setPanelSection(dialog,section){
+  if(section)dialog.dataset.section=section;else delete dialog.dataset.section;
+  for(const tab of dialog.querySelectorAll('.fig-section-tabs button'))
+   tab.setAttribute('aria-pressed',String(tab.dataset.section===(section||'preview')));
+ }
+ function panelCropActions(slot,host,pane){
   const crop=document.createElement('button'),reset=document.createElement('button');
   crop.type=reset.type='button';crop.textContent='Crop';reset.textContent='Reset crop';
   const refresh=()=>{reset.hidden=!Object.values(slot.trim_px||{}).some(Boolean)};
-  crop.onclick=()=>openCropDialog(slot,()=>{refresh();changed()});
-  reset.onclick=()=>{delete slot.trim_px;refresh();crop.focus();changed()};
+  crop.onclick=()=>openInlineCrop(slot,pane,crop,()=>{refresh();changed()});
+  reset.onclick=()=>{closeInlineCrop?.();delete slot.trim_px;refresh();crop.focus();changed()};
   refresh();host.append(crop,reset);
  }
- async function openCropDialog(slot,onApply){
+ async function openInlineCrop(slot,pane,opener,onApply){
+  if(closeInlineCrop){closeInlineCrop();return}
   const [width,height]=specimenSize(slot),fullHeight=Number(slot.height);
   if(!(width>0&&height>0&&fullHeight>=height)){status('Reinspect this image before cropping.',true);return}
-  const dialog=document.createElement('dialog');dialog.className='fig-crop-dialog';
-  dialog.setAttribute('aria-label','Crop panel');
-  const header=document.createElement('div');header.className='panel-head';
-  const title=document.createElement('h2');title.textContent='Crop panel';
-  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
-  cancel.onclick=()=>dialog.close();header.append(title,cancel);
+  const dialog=$('fig-slot-dialog'),previousSection=dialog.dataset.section;
+  const geometry=exportGeometry(),rs=slot.row_span??1,cs=slot.column_span??1,gap=recipe.image_padding;
+  const panelRatio=geometry?(geometry.panelWidth*cs+gap*(cs-1))/(geometry.panelHeight*rs+gap*(rs-1)):4/3;
+  const editor=document.createElement('div');editor.className='fig-inline-crop';
+  const tools=document.createElement('div');tools.className='fig-inline-crop-tools';
+  const ratioLabel=document.createElement('label');ratioLabel.textContent='Crop ratio';
+  const ratio=document.createElement('select');
+  for(const [label,value] of [['Free',0],['Panel',panelRatio],['1:1',1],['4:3',4/3],['16:9',16/9],['3:2',1.5]])
+   ratio.add(new Option(label,String(value)));
+  ratioLabel.append(ratio);
+  const done=document.createElement('button');done.type='button';done.textContent='Done';
+  tools.append(ratioLabel,done);
   const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
   note.textContent='Loading source image…';
-  const frame=document.createElement('div');frame.className='fig-crop-frame';frame.hidden=true;
-  const image=document.createElement('img');image.alt='Original image for crop selection';image.draggable=false;
+  const area=document.createElement('div');area.className='fig-crop-area';
+  const frame=document.createElement('div');frame.className='fig-crop-frame';frame.hidden=true;frame.tabIndex=0;
+  const image=document.createElement('img');image.alt='Full source image for crop selection';image.draggable=false;
   const excluded=document.createElement('div');excluded.className='fig-crop-excluded';
   excluded.style.top=`${100*height/fullHeight}%`;excluded.hidden=height===fullHeight;
   const box=document.createElement('div');box.className='fig-crop-selection';
@@ -421,17 +446,23 @@
    box.style.bottom=`${100*(fullHeight-height+trim.bottom)/fullHeight}%`;
   };
   const saved=()=>slot.trim_px?{left:0,right:0,top:0,bottom:0,...slot.trim_px}:null;
-  let drag=null;
-  const sourcePoint=event=>cropPoint(event,frame.getBoundingClientRect(),width,height,fullHeight);
+  const pointIn=(p,trim)=>trim&&p.x>trim.left&&p.x<width-trim.right&&p.y>trim.top&&p.y<height-trim.bottom;
+  let drag=null,disposed=false;
+  const point=event=>cropPoint(event,frame.getBoundingClientRect(),width,height,fullHeight);
+  const next=(from,p)=>from.initial?moveCrop(from.initial,p.x-from.start.x,p.y-from.start.y):
+   cropEdges(from.start,p,width,height,from.aspect);
   frame.onpointerdown=event=>{
    if(event.button!==0||drag)return;
-   const start=sourcePoint(event);
+   const start=point(event),initial=saved();
    if(start.y>=height)return;
-   drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY};
+   drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY,
+    initial:pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:Number(ratio.value)};
    frame.setPointerCapture(event.pointerId);event.preventDefault();
   };
   frame.onpointermove=event=>{
-   if(drag?.pointer===event.pointerId)paint(cropEdges(drag.start,sourcePoint(event),width,height));
+   const at=point(event);
+   if(drag?.pointer===event.pointerId)paint(next(drag,at));
+   else if(!drag)frame.style.cursor=pointIn(at,saved())&&!event.shiftKey?'move':'crosshair';
   };
   frame.onpointercancel=frame.onlostpointercapture=event=>{
    if(drag?.pointer===event.pointerId){drag=null;paint(saved())}
@@ -439,24 +470,39 @@
   frame.onpointerup=event=>{
    if(drag?.pointer!==event.pointerId)return;
    const from=drag;drag=null;
-   if(Math.min(Math.abs(event.clientX-from.x),Math.abs(event.clientY-from.y))<3){paint(saved());return}
-   const trim=cropEdges(from.start,sourcePoint(event),width,height);
+   const dx=Math.abs(event.clientX-from.x),dy=Math.abs(event.clientY-from.y);
+   if((from.initial?Math.max(dx,dy):Math.min(dx,dy))<3){paint(saved());return}
+   const trim=next(from,point(event));
    if(!trim){paint(saved());return}
    if(Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
-   dialog.close();onApply();
+   paint(saved());onApply();
   };
-  frame.append(image,excluded,box);dialog.append(header,note,frame);
-  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
-  paint(saved());
+  const fit=()=>{
+   if(disposed||!image.naturalWidth||!area.clientWidth||!area.clientHeight)return;
+   const scale=Math.min(area.clientWidth/image.naturalWidth,area.clientHeight/image.naturalHeight);
+   frame.style.width=`${image.naturalWidth*scale}px`;frame.style.height=`${image.naturalHeight*scale}px`;frame.hidden=false;
+  };
+  const resize=new ResizeObserver(fit);
+  const cancel=event=>{event.preventDefault();closeInlineCrop?.()};
+  closeInlineCrop=(restore=true)=>{
+   disposed=true;resize.disconnect();dialog.removeEventListener('cancel',cancel);editor.remove();
+   pane.classList.remove('fig-cropping');closeInlineCrop=null;
+   if(restore){setPanelSection(dialog,previousSection);opener.focus();fitPanelPreview();schedulePanelPreview()}
+  };
+  done.onclick=()=>closeInlineCrop?.();
+  dialog.addEventListener('cancel',cancel);
+  frame.append(image,excluded,box);area.append(frame);editor.append(tools,note,area);
+  pane.append(editor);pane.classList.add('fig-cropping');setPanelSection(dialog,'preview');resize.observe(area);
+  done.focus();paint(saved());
   try{
-   const result=await api('figures/original',{path:slot.path});if(!dialog.open)return;
-   image.onload=()=>{if(!dialog.open)return;frame.hidden=false;
-    note.textContent=slot.fit==='fit'?'Drag a rectangle to keep. Esc cancels.':
-     'Drag a rectangle to keep. Fill may trim it further to fit the panel. Esc cancels.';
+   const result=await api('figures/original',{path:slot.path});if(disposed)return;
+   image.onload=()=>{
+    if(disposed)return;fit();frame.focus();
+    note.textContent='Drag to draw. Drag inside the box to move; Shift-drag redraws. Release to apply.';
    };
-   image.onerror=()=>{if(dialog.open)note.textContent='Could not display the source image.'};
+   image.onerror=()=>{if(!disposed)note.textContent='Could not display the source image.'};
    image.src=result.image;
-  }catch(error){if(dialog.open)note.textContent=error.message}
+  }catch(error){if(!disposed)note.textContent=error.message}
  }
  function panelDisplayName(slot){
   if(isPlaceholder(slot))return `Placeholder · ${slot.placeholder?.title||'Not acquired'}`;
@@ -467,7 +513,7 @@
  function fitPanelPreview(){
   const dialog=$('fig-slot-dialog'),pane=dialog.querySelector('.fig-live-preview'),frame=pane?.querySelector('.fig-annotation-frame');
   const image=frame?.querySelector('img');
-  if(!dialog.open||!pane?.clientHeight||!image?.naturalWidth)return;
+  if(!dialog.open||!pane?.clientHeight||!image?.naturalWidth||pane.classList.contains('fig-cropping'))return;
   const style=getComputedStyle(pane),number=value=>parseFloat(value)||0;
   const width=pane.clientWidth-number(style.paddingLeft)-number(style.paddingRight);
   let height=pane.clientHeight-number(style.paddingTop)-number(style.paddingBottom);
@@ -671,6 +717,7 @@
   updateControls();renderAnnotationOverlay();
  }
  function renderCards(){
+  closeInlineCrop?.();
   const host=$('fig-slot-content');host.replaceChildren();
   const heading=$('fig-slot-heading');heading.replaceChildren();
   recipe.slots.forEach((slot,index)=>{
@@ -685,7 +732,7 @@
    title.title=title.textContent;
    title.tabIndex=0;title.setAttribute('role','button');title.setAttribute('aria-label',`Select panel ${index+1}`);
    const select=()=>{selectedPanel=index;renderCards();sync()};title.onclick=select;title.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select()}};
-   head.append(title);if(slot.path)panelCropActions(slot,head);
+   head.append(title);
    for(const [text,delta] of [['↑',-1],['↓',1]]){
     const button=document.createElement('button');button.type='button';button.textContent=text;button.title=`Move panel ${delta<0?'up':'down'}`;
     button.disabled=index+delta<0||index+delta>=recipe.slots.length;
@@ -800,7 +847,7 @@
    const compare=document.createElement('button');compare.type='button';compare.textContent='Compare original';compare.onclick=()=>showOriginal(slot);
    const resetZoom=document.createElement('button');resetZoom.type='button';resetZoom.textContent='Reset zoom';resetZoom.onclick=()=>{slot.zoom=1;changed(true)};
    const centre=document.createElement('button');centre.type='button';centre.textContent='Centre crop';centre.onclick=()=>{slot.center_x=.5;slot.center_y=.5;changed(true)};
-   viewActions.append(compare,resetZoom,centre);editPane.append(viewActions);
+   viewActions.append(compare,resetZoom,centre);panelCropActions(slot,viewActions,previewPane);editPane.append(viewActions);
    const fields=document.createElement('div');fields.className='fig-panel-fields';
    inputField(fields,'Export label','text',slot.label,value=>{slot.label=value;
     title.textContent=panelDisplayName(slot);title.title=title.textContent;
@@ -1419,9 +1466,10 @@
    new ResizeObserver(refreshPreviewSize).observe(document.querySelector('.fig-preview-content'));
    window.addEventListener('resize',()=>{refreshPreviewSize();fitPanelPreview();schedulePanelPreview()});watchPreviewDensity();
    $('fig-slot-close').onclick=()=>$('fig-slot-dialog').close();
+   $('fig-slot-dialog').addEventListener('close',()=>closeInlineCrop?.(false));
    for(const button of document.querySelectorAll('.fig-section-tabs button'))button.onclick=()=>{
-    $('fig-slot-dialog').dataset.section=button.dataset.section;
-    for(const tab of document.querySelectorAll('.fig-section-tabs button'))tab.setAttribute('aria-pressed',String(tab===button));
+    if(button.dataset.section!=='preview')closeInlineCrop?.();
+    setPanelSection($('fig-slot-dialog'),button.dataset.section);
     fitPanelPreview();schedulePanelPreview();
    };
    $('fig-original-close').onclick=()=>$('fig-original-dialog').close();

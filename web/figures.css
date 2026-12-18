@@ -138,12 +138,16 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 .fig-layout-error{grid-column:1/-1;color:#ffb86b;overflow-wrap:anywhere}
 
 
-/* Crop gestures use the same rectangle as the unscaled source preview. */
-.fig-crop-dialog{max-width:96vw;max-height:96dvh;overflow:auto;background:#121c28;color:#edf5fc;border:1px solid var(--line);border-radius:10px;padding:16px}
-.fig-crop-dialog::backdrop{background:#000b}
-.fig-crop-frame{position:relative;width:max-content;margin:auto;cursor:crosshair;touch-action:none;user-select:none;overflow:hidden}
-.fig-crop-frame img{display:block;max-width:min(88vw,1200px);max-height:72dvh;width:auto;height:auto;pointer-events:none}
+/* Inline crop mode swaps the panel preview for an undistorted full source preview. */
+.fig-live-preview.fig-cropping>:not(.fig-inline-crop){display:none}
+.fig-inline-crop{display:flex;flex-direction:column;height:100%;min-height:0}
+.fig-inline-crop-tools{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.fig-inline-crop-tools label{display:flex;align-items:center;gap:8px}
+.fig-inline-crop>.hint{margin:6px 0;font-size:11px}
+.fig-crop-area{height:min(55dvh,620px);flex:1 1 auto;min-height:0;display:grid;place-items:center;overflow:hidden}
+.fig-crop-frame{position:relative;cursor:crosshair;touch-action:none;user-select:none;overflow:hidden}
+.fig-live-preview .fig-crop-frame img{display:block;width:100%;height:100%;max-height:none;object-fit:fill;border:0;border-radius:0;pointer-events:none}
 .fig-crop-excluded,.fig-crop-selection{position:absolute;pointer-events:none}
-.fig-crop-excluded{left:0;right:0;bottom:0;background:#0009}
-.fig-crop-selection{box-sizing:border-box;border:2px solid #5dd6da;outline:1px solid #111;box-shadow:0 0 0 200vmax #0007}
-.fig-panel-head button[hidden],.fig-crop-dialog [hidden]{display:none}
+.fig-crop-excluded{left:0;right:0;bottom:0;background:#5558}
+.fig-crop-selection{box-sizing:border-box;border:2px solid #5dd6da;outline:1px solid #111;box-shadow:0 0 0 200vmax #5558}
+.fig-view-actions button[hidden],.fig-inline-crop [hidden]{display:none}
