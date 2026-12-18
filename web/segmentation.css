@@ -234,3 +234,7 @@ body[data-seg-thumbnails=off] .seg-basic-image-use{padding-right:30px}body[data-
 .seg-memory-dialog .seg-row{justify-content:flex-end}
 .seg-memory-text-warning{color:#ffd07a}
 .seg-memory-dialog td small{display:block;margin-top:.2rem}
+
+.seg-fiji-failure{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 18px;margin:4px 16px 0;padding:12px 16px;border:1px solid #ec747d;border-left-width:5px;border-radius:7px;background:#3c1d27;color:#fff3f4;z-index:80}.seg-fiji-failure[hidden]{display:none}.seg-fiji-failure>div:first-child{min-width:0;flex:1 1 260px}.seg-fiji-failure strong{font-size:16px}.seg-fiji-failure p{margin:4px 0 0;overflow-wrap:anywhere;max-height:7em;overflow:auto}.seg-fiji-failure-actions{display:flex;flex-wrap:wrap;gap:6px}.seg-focus .seg-fiji-failure,.seg-output-focus .seg-fiji-failure{position:fixed;inset:auto auto 18px 0;width:min(530px,calc(100vw - 32px));box-sizing:border-box}
+
+#runtime-error{color:#ffacb3}#runtime-error:empty{display:none}

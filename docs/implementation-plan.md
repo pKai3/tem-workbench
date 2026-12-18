@@ -8,6 +8,12 @@ The user requested “merge and version” and then explicitly approved publishi
 
 Published **[v1.0.49](https://github.com/pKai3/tem-workbench/releases/tag/v1.0.49)** from verified commit `76be386` through [Publish Workbench release](https://github.com/pKai3/tem-workbench/actions/runs/49698103796). Full Python and JavaScript checks, Windows/macOS update and launcher gates, and the bundled Windows OCR ZIP check passed. The workflow verified uploaded asset sizes and SHA-256 digests before publication. Confirmed the release is public, with an 8,430,439-byte update ZIP and checksum; ZIP digest `ceb87049e94f2a8e0dd67cfaa4bb8bd35c17814bf6f1345c56e94e8c3fe52d81`. The local checkout and release tag are synchronized. Running Workbench/Fiji jobs were not restarted.
 
+## Prominent Fiji job failure warnings — 18 December 2026
+
+Segmentation shows a persistent red warning outside Fiji jobs for failed Fiji operations, even when a job fails between status polls or another job is already running. It gives the failed operation, image or set and an error explanation, with links to Fiji jobs and relevant settings. Windows launcher-format errors point to the Fiji executable setting; confirmed heap exhaustion opens RAM settings. Dismissing the warning leaves job history intact.
+
+Windows discovery now considers only Windows Fiji launchers and will not use an extensionless saved path. If a supported Windows launcher is found in a standard location, Workbench uses it without rewriting the saved setting; otherwise Fiji settings requires a valid .exe path.
+
 ## Actionable Fiji memory failures — completed locally 16 December 2026
 
 An 8 GB Fiji training job exhausted the Java heap in a Weka worker, then reported a secondary `classifiedSlices[i]` null-pointer error. Workbench now checks the complete failed-job log in bounded chunks for explicit `OutOfMemoryError` evidence before presenting the final bridge exception. The visible error says **Fiji ran out of memory**, identifies that job's frozen RAM limit, and directs the user to **Fiji settings → Memory limit (GB)** before retrying. The job stage also says **Out of memory**. A **Fiji RAM settings…** button opens the settings dialog and focuses that field, without changing its value or retrying automatically.

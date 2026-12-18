@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -111,18 +112,25 @@ class Segmentation:
 
     def configuration(self):
         cfg = {'executable': '', 'memory_gb': 8, 'threads': 2, **self.store.index.get('runtime', {})}
-        if not cfg['executable']:
-            choices = [Path('/Applications/Fiji/fiji'), Path('/Applications/Fiji.app/Contents/MacOS/ImageJ-macosx'),
-                       Path.home() / 'Applications/Fiji/fiji', Path.home() / 'Fiji/fiji', Path('/opt/Fiji/fiji'),
-                       Path.home() / 'Fiji' / 'fiji-windows-x64.exe', Path.home() / 'Fiji.app' / 'fiji-windows-x64.exe',
-                       Path.home() / 'Fiji.app' / 'ImageJ-win64.exe', Path.home() / 'Fiji' / 'ImageJ-win64.exe',
-                       Path('C:/Fiji/fiji-windows-x64.exe'), Path('C:/Fiji.app/ImageJ-win64.exe')]
-            cfg['executable'] = next((str(p) for p in choices if p.is_file()), '')
+        windows = sys.platform == 'win32'
+        saved = cfg['executable']
+        if not saved or (windows and Path(saved).suffix.lower() != '.exe'):
+            home = Path.home()
+            if windows:
+                choices = [home / directory / launcher
+                           for launcher in ('fiji-windows-x64.exe', 'ImageJ-win64.exe')
+                           for directory in ('Fiji', 'Fiji.app')]
+                choices += [Path('C:/Fiji') / 'fiji-windows-x64.exe', Path('C:/Fiji.app') / 'ImageJ-win64.exe']
+            else:
+                choices = [Path('/Applications/Fiji/fiji'), Path('/Applications/Fiji.app/Contents/MacOS/ImageJ-macosx'),
+                           home / 'Applications/Fiji/fiji', home / 'Fiji/fiji', Path('/opt/Fiji/fiji')]
+            cfg['executable'] = next((str(p) for p in choices if p.is_file()), saved)
         p = Path(cfg['executable'])
+        available = p.is_file() and (not windows or p.suffix.lower() == '.exe')
         candidates = [parent / folder for parent in [p.parent, *list(p.parents)[1:4]] for folder in ('plugins', 'jars')]
         jars = [f for folder in candidates if folder.is_dir() for f in folder.glob('Trainable_Segmentation-*.jar')]
-        return {**cfg, 'available': p.is_file(), 'weka_plugin': jars[0].name if jars else None,
-                'setup_required': not p.is_file() or not jars,
+        return {**cfg, 'available': available, 'weka_plugin': jars[0].name if jars else None,
+                'setup_required': not available or not jars,
                 'download_url': 'https://imagej.net/software/fiji/downloads',
                 'weka_help_url': 'https://imagej.net/plugins/tws/'}
 
@@ -130,6 +138,8 @@ class Segmentation:
         with self.lock:
             if self.active: raise ValueError('Finish the current Fiji session before changing its runtime.')
             executable = Path(str(body.get('executable', '')).strip()).expanduser().resolve()
+            if sys.platform == 'win32' and executable.suffix.lower() != '.exe':
+                raise ValueError('Choose the Windows Fiji .exe, such as fiji-windows-x64.exe.')
             if not executable.is_file(): raise ValueError('Choose the installed Fiji executable.')
             memory = int(body.get('memory_gb', 8)); threads = int(body.get('threads', 2))
             if not 2 <= memory <= 32 or not 1 <= threads <= 16: raise ValueError('Use 2–32 GB and 1–16 threads.')

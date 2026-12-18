@@ -1097,17 +1097,26 @@ class SegmentationTests(unittest.TestCase):
 
     def test_windows_current_and_legacy_fiji_discovery(self):
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
-        for directory,launcher in [('Fiji','fiji-windows-x64.exe'),('Fiji.app','ImageJ-win64.exe')]:
-            executable=self.root/directory/launcher;executable.parent.mkdir(exist_ok=True);executable.touch()
-            plugins=executable.parent/'plugins';plugins.mkdir(exist_ok=True);(plugins/'Trainable_Segmentation-4.0.0.jar').touch()
-            original=Path.is_file
-            with patch.object(Path,'home',return_value=self.root),patch.object(Path,'is_file',lambda p:original(p) if self.root in p.parents else False):
-                cfg=service.configuration()
-                self.assertEqual(cfg['executable'],str(executable));self.assertFalse(cfg['setup_required'])
-            executable.unlink()
+        wrong=self.root/'Fiji'/'fiji'
+        wrong.parent.mkdir(exist_ok=True);wrong.touch()
+        original=Path.is_file
+        with patch('tem_workbench.segmentation.service.sys.platform','win32'), patch.object(Path,'home',return_value=self.root), patch.object(Path,'is_file',lambda p:original(p) if self.root in p.parents else False):
+            self.assertFalse(service.configuration()['available'])
+            with self.assertRaisesRegex(ValueError,r'Windows Fiji \.exe'):
+                service.configure({'executable':str(wrong)})
+            for directory,launcher in [('Fiji','fiji-windows-x64.exe'),('Fiji.app','ImageJ-win64.exe')]:
+                executable=self.root/directory/launcher;executable.parent.mkdir(exist_ok=True);executable.touch()
+                plugins=executable.parent/'plugins';plugins.mkdir(exist_ok=True);(plugins/'Trainable_Segmentation-4.0.0.jar').touch()
+                for saved in ('',str(wrong)):
+                    service.store.index['runtime']={'executable':saved}
+                    cfg=service.configuration()
+                    self.assertEqual(cfg['executable'],str(executable));self.assertFalse(cfg['setup_required'])
+                    self.assertEqual(service.store.index['runtime']['executable'],saved)
+                executable.unlink()
+            self.assertFalse(service.configuration()['available'])
 
     def test_fiji_without_weka_reports_plugin_setup(self):
-        executable=self.root/'Fiji'/'fiji';executable.parent.mkdir();executable.touch()
+        executable=self.root/'Fiji'/'fiji-windows-x64.exe';executable.parent.mkdir();executable.touch()
         self.store.index['runtime']={'executable':str(executable)};self.store.save_index()
         service=Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json'))
         self.assertTrue(service.configuration()['setup_required'])

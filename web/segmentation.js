@@ -55,7 +55,17 @@
   const allowed=i=>keys.has(studyKey(imageProject(i),groupName(i)));
   return {...status,study_workflows:workflows,studies:(status.studies||[]).filter(allowed),removed_images:(status.removed_images||[]).filter(allowed),classifiers:(status.classifiers||[]).filter(f=>keys.has(studyKey(...(f.scope||[])))),deleted_studies:(status.deleted_studies||[]).filter(w=>w.mode==='basic')};
  }
- if(typeof module==='object')module.exports={removedImageGroups,segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,phaseOverlay,historyKind,historyLabel,isApplicationResult,studyChoices,studyKey,basicWorkspace};
+ function fijiFailureNotice(jobs,dismissed){
+  const failures=jobs.filter(job=>job.state==='failed'&&job.action!=='decode'&&!dismissed.has(job.id))
+   .sort((a,b)=>(b.finished_at||b.created_at)-(a.finished_at||a.created_at));
+  const job=failures[0];
+  if(!job)return null;
+  const invalidLauncher=/\[WinError 193\]/i.test(job.error||'');
+  const title=job.action==='train'?'Fiji training failed':job.action==='predict'?'Fiji classifier application failed':'Fiji job failed';
+  const message=invalidLauncher?'Windows could not launch Fiji. In Fiji settings, select the Windows Fiji .exe that opens successfully on this computer.':job.error||'Fiji stopped before completing this job.';
+  return {job,title,message,settings:invalidLauncher?'executable':job.error_code==='out_of_memory'?'memory_gb':null};
+ }
+ if(typeof module==='object')module.exports={removedImageGroups,segmentDistance,hitStroke,worldPoint,strokeSegment,displayStrokeWidth,validStroke,selectStrokes,reclassStrokes,deleteStrokes,removeClass,trainingPresets,applyTrainingPreset,jobPresentation,fijiFailureNotice,phaseOverlay,historyKind,historyLabel,isApplicationResult,studyChoices,studyKey,basicWorkspace};
  if(typeof document==='undefined')return;
  const $=id=>document.getElementById(id),colors=['#ff7a8a','#f3c969','#91a7ff','#d694ed','#71c8ff','#e2e6ee'];
  if(!window.SegmentationBasic||!window.SegmentationImagePreview){$('save-status').textContent='Updated workspace needs restarting';$('error').textContent='Finish any Fiji jobs, restart TEM Workbench, then reload this page.';return}
@@ -332,6 +342,33 @@
  $('fiji-progress-dismiss').onclick=()=>{progressNotice=null;renderJobs()};
  function showJobHistory(){$('fiji-history').showModal()}
  $('fiji-history-open').onclick=$('fiji-progress-history').onclick=showJobHistory;
+ const failureDismissalsKey='tem-segmentation-dismissed-fiji-errors';
+ let dismissedFailures=new Set(),shownFailure=null,shownFailureKey='';
+ try{dismissedFailures=new Set(JSON.parse(sessionStorage.getItem(failureDismissalsKey)||'[]'))}catch{}
+ $('fiji-failure-history').onclick=showJobHistory;
+ $('fiji-failure-settings').onclick=()=>{
+  if(!shownFailure?.settings)return;
+  $('runtime-open').click();$(shownFailure.settings)?.focus();
+ };
+ $('fiji-failure-dismiss').onclick=()=>{
+  for(const job of config.jobs)if(job.state==='failed')dismissedFailures.add(job.id);
+  dismissedFailures=new Set([...dismissedFailures].slice(-100));
+  try{sessionStorage.setItem(failureDismissalsKey,JSON.stringify([...dismissedFailures]))}catch{}
+  $('fiji-history-open').focus();renderFijiFailure();
+ };
+ function renderFijiFailure(){
+  shownFailure=fijiFailureNotice(config.jobs,dismissedFailures);
+  const warning=$('fiji-failure');warning.hidden=!shownFailure;
+  if(!shownFailure){shownFailureKey='';return}
+  const {job,title,message,settings}=shownFailure;
+  const image=config.studies.find(study=>study.id===job.study)?.name;
+  const detail=[image,job.label].filter((value,index,values)=>value&&values.indexOf(value)===index).join(' · ');
+  const key=JSON.stringify([job.id,title,detail,message,settings]);if(key===shownFailureKey)return;shownFailureKey=key;
+  $('fiji-failure-title').textContent=title;
+  $('fiji-failure-message').textContent=(detail?detail+': ':'')+message;
+  const button=$('fiji-failure-settings');button.hidden=!settings;
+  button.textContent=settings==='memory_gb'?'Fiji RAM settings':'Fiji settings';
+ }
  function jobRow(job){
   const presentation=jobPresentation(job),row=document.createElement('div');row.className='seg-job';row.dataset.state=job.state;
   const field=config.studies.find(study=>study.id===job.study),title=document.createElement('strong');title.textContent=field?.name||job.label;
@@ -343,6 +380,7 @@
   if(job.error_code==='out_of_memory'){const settings=document.createElement('button');settings.textContent='Fiji RAM settings…';settings.onclick=()=>{if($('fiji-history').open)$('fiji-history').close();progressPinned=false;progressDetails(false);$('runtime-open').click();$('memory_gb').focus()};row.append(settings)}return row;
  }
  function renderJobs(){
+  renderFijiFailure();
   const jobs=config.jobs.slice().sort((a,b)=>b.created_at-a.created_at),active=jobs.filter(job=>jobPresentation(job).active).sort((a,b)=>Number(a.state==='queued')-Number(b.state==='queued')||a.created_at-b.created_at);
   const finished=jobs.find(job=>previousActive.has(job.id)&&!jobPresentation(job).active);
   previousActive=new Set(active.map(job=>job.id));
@@ -568,8 +606,13 @@
  })});
  $('field-details').onclick=()=>{if(!detail)return;$('field-error').textContent='';$('field-study-group').value=detail.study.study_group||'';$('field-condition').value=conditionName(detail.study);$('field-sample').value=detail.study.sample||'';samplePickers['field-sample'].refresh();$('field-label').value=detail.study.field_label||detail.study.name;$('field-dialog').showModal();detailsUI.open(detail.study)};
  $('field-form').onsubmit=guarded(async e=>{e.preventDefault();await api('organize',{study:sid,study_group:$('field-study-group').value,sample:$('field-sample').value,condition:$('field-condition').value,field_label:$('field-label').value,...detailsUI.values()});$('field-dialog').close();await refresh();await loadStudy(sid)});
- $('runtime-open').onclick=()=>{for(const k of ['executable','memory_gb','threads'])$(k).value=config.runtime[k];$('runtime-info').textContent=config.runtime.weka_plugin||'Choose a Fiji installation with Trainable Weka Segmentation.';$('runtime-dialog').showModal()};
- $('runtime-form').onsubmit=guarded(async e=>{e.preventDefault();await api('configure',Object.fromEntries(['executable','memory_gb','threads'].map(k=>[k,$(k).value])));$('runtime-dialog').close();await refresh();requireFiji()});
+ $('runtime-open').onclick=()=>{$('runtime-error').textContent='';for(const k of ['executable','memory_gb','threads'])$(k).value=config.runtime[k];$('runtime-info').textContent=config.runtime.weka_plugin||'Choose a Fiji installation with Trainable Weka Segmentation.';$('runtime-dialog').showModal()};
+ $('runtime-form').onsubmit=guarded(async e=>{
+  e.preventDefault();$('runtime-error').textContent='';
+  try{await api('configure',Object.fromEntries(['executable','memory_gb','threads'].map(k=>[k,$(k).value])))}
+  catch(error){$('runtime-error').textContent=error.message;return}
+  $('runtime-dialog').close();await refresh();requireFiji();
+ });
  $('create-form').onsubmit=guarded(async e=>{e.preventDefault();const body={file_id:$('source-image').value,name:$('study-name').value,study_group:$('new-study-group').value,sample:$('new-sample').value,condition:$('new-condition').value,field_label:$('new-field').value,classes:$('new-classes').value.split(',').map(s=>s.trim())};if($('prepare-source').checked){if(!preparedSource)throw new Error('Prepare and review the source image first.');const unit=$('preparation-units').value,scale=unit==='pixel'?1:Number($('preparation-scale').value);if(!Number.isFinite(scale)||scale<=0)throw new Error('Enter a positive pixel size or choose uncalibrated pixels.');body.preparation_token=preparedSource.token;body.calibration={pixel_width:scale,pixel_height:scale,unit};body.calibration_basis=unit==='pixel'?'Uncalibrated pixels':scale===preparedSource.pixel_size_nm?preparedSource.calibration_basis:'User-reviewed pixel size';}if($('crop').value.trim()){body.roi=$('crop').value.split(/[\s,]+/).map(Number);if(body.roi.length!==4)throw new Error('Enter four crop coordinates.')}const s=await api('create',body);$('create-dialog').close();await refresh();await loadStudy(s.id)});
  $('import-form').onsubmit=guarded(async e=>{e.preventDefault();const s=await api('import',{path:$('import-path').value,study_group:$('import-study-group').value,sample:$('import-sample').value,condition:$('import-condition').value,field_label:$('import-field').value,probabilities:$('import-probabilities').value,project_id:sourceProject()||null});$('import-dialog').close();await refresh();await loadStudy(s.id)});
  window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
