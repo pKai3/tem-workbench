@@ -1079,10 +1079,43 @@ def _trim_box(trim, width, height):
     return left, top, width - right, height - bottom
 
 
+def _rotation(slot):
+    angle = slot.get('rotation_deg', 0)
+    if type(angle) not in (int, float) or not math.isfinite(angle) or not -180 <= angle <= 180:
+        raise ValueError('Panel rotation must be between -180 and 180 degrees.')
+    return angle
+
+
+def _rotation_geometry(width, height, angle):
+    if angle % 90 == 0:
+        return ((height, width) if angle % 180 else (width, height)), None
+    radians = math.radians(angle)
+    c, s = math.cos(radians), math.sin(radians)
+    return (math.ceil(abs(c) * width + abs(s) * height),
+            math.ceil(abs(s) * width + abs(c) * height)), (c, s)
+
+
+def _rotate_field(image, angle):
+    if not angle:
+        return image
+    turn = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
+            270: Image.Transpose.ROTATE_90}.get(angle % 360)
+    if turn is not None:
+        return image.transpose(turn)
+    (width, height), (c, s) = _rotation_geometry(image.width, image.height, angle)
+    if width * height > MAX_SOURCE_PIXELS:
+        raise ValueError('The rotated image is too large for the figure editor.')
+    return image.transform((width, height), Image.Transform.AFFINE,
+                           (c, s, (image.width-c*width-s*height)/2,
+                            -s, c, (image.height+s*width-c*height)/2),
+                           Image.Resampling.BICUBIC, fillcolor='black')
+
+
 def _field_size(slot, figure_crop_metadata):
     width = float(slot.get('width') or 0)
     height = float((slot.get('content_height') or slot.get('height') or 0)
                    if _crop_metadata(slot, figure_crop_metadata) else (slot.get('height') or 0))
+    (width, height), _ = _rotation_geometry(width, height, _rotation(slot))
     if 'trim_px' in slot:
         x0, y0, x1, y1 = _trim_box(slot['trim_px'], width, height)
         return x1 - x0, y1 - y0
@@ -1189,7 +1222,7 @@ def _export_panel_width(slots, aspect, figure_crop_metadata, padding=36):
 
 @lru_cache(maxsize=256)
 def _sampled_png_bytes_per_pixel(path, digest, content_height, crop_metadata, aspect,
-                                 zoom, center_x, center_y, panel_width, dm_reader=None, trims=(0, 0, 0, 0)):
+                                 zoom, center_x, center_y, panel_width, dm_reader=None, trims=(0, 0, 0, 0), rotation=0):
     """Measure representative final-size texture without encoding the whole figure."""
     source = _source(path)
     with _open_image(source, dm_reader) as raw:
@@ -1198,8 +1231,10 @@ def _sampled_png_bytes_per_pixel(path, digest, content_height, crop_metadata, as
         image = _display_image(raw).convert('RGB')
     if not 1 <= content_height <= image.height:
         raise ValueError('Invalid saved image-field boundary. Replace this panel.')
-    field = _trim_box(dict(zip(('left', 'top', 'right', 'bottom'), trims)), image.width,
-                      content_height if crop_metadata else image.height)
+    if crop_metadata:
+        image = image.crop((0, 0, image.width, content_height))
+    image = _rotate_field(image, rotation)
+    field = _trim_box(dict(zip(('left', 'top', 'right', 'bottom'), trims)), image.width, image.height)
     image = image.crop(field)
     box = _view_box(image.width, image.height, aspect, zoom, center_x, center_y)
     image = image.resize((max(1, round(box[2] - box[0])), max(1, round(box[3] - box[1]))),
@@ -1284,7 +1319,7 @@ def estimate_png_size(recipe, *, dm_reader=None):
             slot['path'], slot.get('sha256'), height,
             _crop_metadata(slot, crop_metadata), sample_aspect, 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1)),
             float(slot.get('center_x', .5)), float(slot.get('center_y', .5)), sample_width, dm_reader,
-            tuple(slot.get('trim_px', {}).get(edge, 0) for edge in ('left', 'top', 'right', 'bottom'))))
+            tuple(slot.get('trim_px', {}).get(edge, 0) for edge in ('left', 'top', 'right', 'bottom')), _rotation(slot)))
     # Allow for labels, bars and compression-stream variation outside sampled patches.
     estimate = round(canvas_width * canvas_height * (sum(rates) / len(rates)) * 1.05)
     return {'estimated_size_bytes': estimate, 'width': canvas_width,
@@ -1384,8 +1419,15 @@ def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, 
     bar = slot.get('bar')
     if strict and figure_scale_bar_overlay and scale_mode == 'keep' and isinstance(bar, dict) and bar.get('y', -1) >= content_height:
         raise ValueError(f'The source scale bar for {source.name} is outside the cropped field. Add a calibrated bar.')
-    field = _trim_box(slot.get('trim_px', {}), image.width, content_height)
-    image = image.crop(field)
+    rotation = _rotation(slot)
+    if strict and figure_scale_bar_overlay and scale_mode == 'keep' and rotation:
+        raise ValueError(f'Use a calibrated replacement scale bar when rotating {source.name}.')
+    if content_height != image.height:
+        image = image.crop((0, 0, image.width, content_height))
+    image = _rotate_field(image, rotation)
+    field = _trim_box(slot.get('trim_px', {}), image.width, image.height)
+    if field != (0, 0, image.width, image.height):
+        image = image.crop(field)
     zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
     cx, cy = float(slot.get('center_x', .5)), float(slot.get('center_y', .5))
     box = _view_box(image.width, image.height, aspect, zoom, cx, cy)

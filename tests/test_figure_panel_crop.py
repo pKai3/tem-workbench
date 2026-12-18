@@ -53,6 +53,31 @@ class FigurePanelCropTests(unittest.TestCase):
             creator._panel(dict(self.slot, scale_mode='keep', bar=dict(x=10, y=100, w=15, h=2),
                                 trim_px=dict(left=30)), 400, 4/3, True)
 
+    def test_rotation_before_trim_matches_preview_and_export_without_footer(self):
+        for angle, expected in ((90, (280, 400)), (-90, (280, 400)), (12.5, (452, 360))):
+            with self.subTest(angle=angle):
+                slot = dict(self.slot, rotation_deg=angle, trim_px=dict(left=10, top=20))
+                self.assertEqual(creator._field_size(slot, True), (expected[0]-10, expected[1]-20))
+                recipe = dict(slots=[slot], columns=1, aspect='auto', image_padding=0, scale_bar_overlay=False)
+                width, height = creator._field_size(slot, True)
+                panel = creator._image_panel(slot, int(width), width/height, False, raw_only=True)
+                self.assertEqual(panel.size, (width, height))
+                self.assertFalse(np.any(np.all(np.asarray(panel) == (0, 255, 0), axis=2)))
+                if angle == 90:
+                    self.assertEqual(panel.getpixel((0, 0)), (255, 0, 0))
+                    self.assertEqual(panel.getpixel((0, int(height)-1)), (0, 0, 255))
+                png, layout = creator._render(recipe)
+                self.assertEqual(creator.estimate_png_size(recipe)['estimated_size_bytes'], len(png))
+                preview = creator.panel_preview(slot, recipe=recipe, width=layout['width'])
+                with Image.open(BytesIO(base64.b64decode(preview.split(',')[1]))) as shown, Image.open(BytesIO(png)) as output:
+                    np.testing.assert_array_equal(np.asarray(shown), np.asarray(output))
+        self.assertEqual(creator._digest(self.path), self.slot['sha256'])
+
+    def test_rotating_a_baked_scale_bar_requires_calibrated_replacement(self):
+        with self.assertRaisesRegex(ValueError, 'calibrated replacement scale bar'):
+            creator._image_panel(dict(self.slot, rotation_deg=90, scale_mode='keep'), 280, .7, True)
+
+
     def test_uniform_overlay_size_with_calibrated_crop_and_span(self):
         Image.new('RGB', (400, 300), '#808080').save(self.path)
         slot = dict(self.slot, sha256=creator._digest(self.path), content_height=300,

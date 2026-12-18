@@ -176,8 +176,13 @@
    ?Number(slot.content_height||slot.height):Number(slot.height);
   return [width,height];
  }
+ function rotatedSize(width,height,angle){
+  if(angle%90===0)return angle%180?[height,width]:[width,height];
+  const a=angle*Math.PI/180,c=Math.abs(Math.cos(a)),sin=Math.abs(Math.sin(a));
+  return [Math.ceil(c*width+sin*height),Math.ceil(sin*width+c*height)];
+ }
  function croppedSize(slot,target=recipe){
-  const [width,height]=specimenSize(slot,target),trim=slot.trim_px||{};
+  const [width,height]=rotatedSize(...specimenSize(slot,target),slot.rotation_deg||0),trim=slot.trim_px||{};
   return [width-(trim.left||0)-(trim.right||0),height-(trim.top||0)-(trim.bottom||0)];
  }
  function exportGeometry(){
@@ -457,15 +462,16 @@
  function panelCropActions(slot,host,pane){
   const crop=document.createElement('button'),reset=document.createElement('button');
   crop.type=reset.type='button';crop.textContent='Crop';reset.textContent='Reset crop';
-  const refresh=()=>{reset.hidden=!Object.values(slot.trim_px||{}).some(Boolean)};
+  const refresh=()=>{reset.hidden=!slot.rotation_deg&&!Object.values(slot.trim_px||{}).some(Boolean)};
   crop.onclick=()=>openInlineCrop(slot,pane,crop,()=>{refresh();changed()});
-  reset.onclick=()=>{closeInlineCrop?.();delete slot.trim_px;refresh();crop.focus();changed()};
+  reset.onclick=()=>{closeInlineCrop?.();delete slot.trim_px;delete slot.rotation_deg;refresh();crop.focus();changed()};
   refresh();host.append(crop,reset);
  }
  async function openInlineCrop(slot,pane,opener,onApply){
   if(closeInlineCrop){closeInlineCrop();return}
-  const [width,height]=specimenSize(slot),fullHeight=Number(slot.height);
-  if(!(width>0&&height>0&&fullHeight>=height)){status('Reinspect this image before cropping.',true);return}
+  const [sourceWidth,sourceHeight]=specimenSize(slot),originalHeight=Number(slot.height);
+  if(!(sourceWidth>0&&sourceHeight>0&&originalHeight>=sourceHeight)){status('Reinspect this image before cropping.',true);return}
+  let angle=slot.rotation_deg||0,[width,height]=rotatedSize(sourceWidth,sourceHeight,angle),fullHeight=angle?height:originalHeight;
   const dialog=$('fig-slot-dialog'),previousSection=dialog.dataset.section;
   const geometry=exportGeometry(),rs=slot.row_span??1,cs=slot.column_span??1,gap=recipe.image_padding;
   const panelRatio=geometry?(geometry.panelWidth*cs+gap*(cs-1))/(geometry.panelHeight*rs+gap*(rs-1)):4/3;
@@ -478,7 +484,16 @@
   ratio.value=ratios.has(slot.crop_ratio)?slot.crop_ratio:'Free';
   ratioLabel.append(ratio);
   const done=document.createElement('button');done.type='button';done.textContent='Done';
-  tools.append(ratioLabel,done);
+  const rotateLabel=document.createElement('label');rotateLabel.textContent='Rotation (°)';
+  const rotate=document.createElement('input');rotate.type='number';rotate.min=-180;rotate.max=180;rotate.step=.1;rotate.value=angle;
+  rotate.title='Positive angles rotate clockwise. Enter 0 to reset rotation.';
+  rotateLabel.append(rotate);
+  const left=document.createElement('button'),right=document.createElement('button');
+  left.type=right.type='button';left.textContent='↶ 90°';right.textContent='↷ 90°';
+  left.setAttribute('aria-label','Rotate 90 degrees counterclockwise');
+  right.setAttribute('aria-label','Rotate 90 degrees clockwise');
+  tools.append(ratioLabel,left,rotateLabel,right,done);
+
   const note=document.createElement('p');note.className='hint';note.setAttribute('role','status');
   note.textContent='Loading source image…';
   const area=document.createElement('div');area.className='fig-crop-area';
@@ -510,6 +525,29 @@
    if(trim&&Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
    paint(saved());onApply();
   };
+  const rotateTo=value=>{
+   if(value===''||!Number.isFinite(Number(value))){rotate.value=angle;return}
+   const nextAngle=((Math.round(Number(value)*10)+1800)%3600+3600)%3600/10-180;
+   rotate.value=nextAngle;if(nextAngle===angle)return;
+   const old=saved(),theta=(nextAngle-angle)*Math.PI/180,c=Math.cos(theta),sin=Math.sin(theta);
+   const w=old?width-old.left-old.right:0,h=old?height-old.top-old.bottom:0;
+   const x=old?old.left+w/2-width/2:0,y=old?old.top+h/2-height/2:0;
+   const swap=Math.abs(c)<1e-9;
+   angle=nextAngle;drag=null;
+   if(angle)slot.rotation_deg=angle;else delete slot.rotation_deg;
+   [width,height]=rotatedSize(sourceWidth,sourceHeight,angle);fullHeight=angle?height:originalHeight;
+   let trim=null;
+   if(old){
+    const dw=Math.min(width,swap?h:w),dh=Math.min(height,swap?w:h);
+    const l=Math.max(0,Math.min(width-dw,width/2+x*c-y*sin-dw/2));
+    const t=Math.max(0,Math.min(height-dh,height/2+x*sin+y*c-dh/2));
+    trim=cropEdges({x:l,y:t},{x:l+dw,y:t+dh},width,height);
+   }
+   fit();apply(reframeCrop(trim,width,height,ratios.get(ratio.value)||0));
+  };
+  rotate.onchange=()=>rotateTo(rotate.value);
+  rotate.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();rotateTo(rotate.value)}};
+  left.onclick=()=>rotateTo(angle-90);right.onclick=()=>rotateTo(angle+90);
   ratio.onchange=()=>{
    const aspect=ratios.get(ratio.value)||0;
    if(aspect)slot.crop_ratio=ratio.value;else delete slot.crop_ratio;
@@ -542,8 +580,17 @@
   };
   const fit=()=>{
    if(disposed||!image.naturalWidth||!area.clientWidth||!area.clientHeight)return;
-   const scale=Math.min(area.clientWidth/image.naturalWidth,area.clientHeight/image.naturalHeight);
-   frame.style.width=`${image.naturalWidth*scale}px`;frame.style.height=`${image.naturalHeight*scale}px`;frame.hidden=false;
+   const scale=Math.min(area.clientWidth/width,area.clientHeight/fullHeight);
+   frame.style.width=`${width*scale}px`;frame.style.height=`${fullHeight*scale}px`;
+   excluded.style.top=`${100*height/fullHeight}%`;excluded.hidden=height===fullHeight;
+   image.style.position='absolute';
+   image.style.width=`${sourceWidth*scale}px`;image.style.height=`${originalHeight*scale}px`;
+   image.style.left=`${(width-sourceWidth)*scale/2}px`;
+   image.style.top=`${angle?(height-sourceHeight)*scale/2:0}px`;
+   image.style.transformOrigin=`50% ${50*sourceHeight/originalHeight}%`;
+   image.style.clipPath=angle?`inset(0 0 ${100*(1-sourceHeight/originalHeight)}% 0)`:'';
+   image.style.transform=angle?`rotate(${angle}deg)`:'';
+   frame.hidden=false;
   };
   const resize=new ResizeObserver(fit);
   const cancel=event=>{event.preventDefault();closeInlineCrop?.()};
