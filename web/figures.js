@@ -506,6 +506,10 @@
    const handle=document.createElement('span');handle.dataset.cropCorner=corner;
    handle.className='fig-crop-corner';handle.setAttribute('aria-hidden','true');box.append(handle);
   }
+  const rotateHandle=document.createElement('button');rotateHandle.type='button';
+  rotateHandle.className='fig-crop-rotate';rotateHandle.textContent='↻';
+  rotateHandle.title='Drag to rotate';rotateHandle.setAttribute('aria-label','Drag to rotate the crop');
+  box.append(rotateHandle);
   const paint=trim=>{
    box.hidden=!trim||!Object.values(trim).some(Boolean);
    if(!trim)return;
@@ -513,6 +517,7 @@
    box.style.right=`${100*trim.right/width}%`;
    box.style.top=`${100*trim.top/fullHeight}%`;
    box.style.bottom=`${100*(fullHeight-height+trim.bottom)/fullHeight}%`;
+   rotateHandle.style.top=trim.top/fullHeight*frame.clientHeight<14?'12px':'0';
   };
   const saved=()=>slot.trim_px?{left:0,right:0,top:0,bottom:0,...slot.trim_px}:null;
   const pointIn=(p,trim)=>trim&&p.x>trim.left&&p.x<width-trim.right&&p.y>trim.top&&p.y<height-trim.bottom;
@@ -525,25 +530,29 @@
    if(trim&&Object.values(trim).some(Boolean))slot.trim_px=trim;else delete slot.trim_px;
    paint(saved());onApply();
   };
-  const rotateTo=value=>{
+  const rotateTo=(value,preview=false)=>{
    if(value===''||!Number.isFinite(Number(value))){rotate.value=angle;return}
    const nextAngle=((Math.round(Number(value)*10)+1800)%3600+3600)%3600/10-180;
-   rotate.value=nextAngle;if(nextAngle===angle)return;
-   const old=saved(),theta=(nextAngle-angle)*Math.PI/180,c=Math.cos(theta),sin=Math.sin(theta);
-   const w=old?width-old.left-old.right:0,h=old?height-old.top-old.bottom:0;
-   const x=old?old.left+w/2-width/2:0,y=old?old.top+h/2-height/2:0;
+   const base=slot.rotation_deg||0,[baseWidth,baseHeight]=rotatedSize(sourceWidth,sourceHeight,base);
+   const old=saved(),theta=(nextAngle-base)*Math.PI/180,c=Math.cos(theta),sin=Math.sin(theta);
+   const w=old?baseWidth-old.left-old.right:0,h=old?baseHeight-old.top-old.bottom:0;
+   const x=old?old.left+w/2-baseWidth/2:0,y=old?old.top+h/2-baseHeight/2:0;
    const swap=Math.abs(c)<1e-9;
-   angle=nextAngle;drag=null;
-   if(angle)slot.rotation_deg=angle;else delete slot.rotation_deg;
+   angle=nextAngle;rotate.value=angle;
    [width,height]=rotatedSize(sourceWidth,sourceHeight,angle);fullHeight=angle?height:originalHeight;
    let trim=null;
-   if(old){
+   if(old&&angle===base)trim=old;
+   else if(old){
     const dw=Math.min(width,swap?h:w),dh=Math.min(height,swap?w:h);
     const l=Math.max(0,Math.min(width-dw,width/2+x*c-y*sin-dw/2));
     const t=Math.max(0,Math.min(height-dh,height/2+x*sin+y*c-dh/2));
     trim=cropEdges({x:l,y:t},{x:l+dw,y:t+dh},width,height);
    }
-   fit();apply(reframeCrop(trim,width,height,ratios.get(ratio.value)||0));
+   fit();
+   if(angle!==base)trim=reframeCrop(trim,width,height,ratios.get(ratio.value)||0);
+   if(preview||angle===base){paint(trim);return}
+   if(angle)slot.rotation_deg=angle;else delete slot.rotation_deg;
+   apply(trim);
   };
   rotate.onchange=()=>rotateTo(rotate.value);
   rotate.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();rotateTo(rotate.value)}};
@@ -556,22 +565,35 @@
   frame.onpointerdown=event=>{
    if(event.button!==0||drag)return;
    const start=sourcePoint(event),initial=saved(),corner=initial?event.target?.dataset?.cropCorner:null;
+   if(event.target===rotateHandle&&initial){
+    const bounds=frame.getBoundingClientRect(),cx=bounds.left+(initial.left+width-initial.right)/2*bounds.width/width,
+     cy=bounds.top+(initial.top+height-initial.bottom)/2*bounds.height/fullHeight;
+    drag={pointer:event.pointerId,rotation:true,cx,cy,bearing:Math.atan2(event.clientY-cy,event.clientX-cx),angle};
+    frame.setPointerCapture(event.pointerId);event.preventDefault();return;
+   }
    if(start.y>=height&&!corner)return;
    drag={pointer:event.pointerId,start,x:event.clientX,y:event.clientY,corner,
     initial:corner||pointIn(start,initial)&&!event.shiftKey?initial:null,aspect:ratios.get(ratio.value)||0};
    frame.setPointerCapture(event.pointerId);event.preventDefault();
   };
+  const dragAngle=(from,event)=>from.angle+
+   (Math.atan2(event.clientY-from.cy,event.clientX-from.cx)-from.bearing)*180/Math.PI;
   frame.onpointermove=event=>{
+   if(drag?.rotation&&drag.pointer===event.pointerId){rotateTo(dragAngle(drag,event),true);return}
    const at=sourcePoint(event);
    if(drag?.pointer===event.pointerId)paint(next(drag,at)||saved());
    else if(!drag)frame.style.cursor=pointIn(at,saved())&&!event.shiftKey?'move':'crosshair';
   };
   frame.onpointercancel=frame.onlostpointercapture=event=>{
-   if(drag?.pointer===event.pointerId){drag=null;paint(saved())}
+   if(drag?.pointer===event.pointerId){
+    const rotation=drag.rotation;drag=null;
+    if(rotation)rotateTo(slot.rotation_deg||0,true);else paint(saved());
+   }
   };
   frame.onpointerup=event=>{
    if(drag?.pointer!==event.pointerId)return;
    const from=drag;drag=null;
+   if(from.rotation){rotateTo(dragAngle(from,event));return}
    const dx=Math.abs(event.clientX-from.x),dy=Math.abs(event.clientY-from.y);
    if((from.initial?Math.max(dx,dy):Math.min(dx,dy))<3){paint(saved());return}
    const trim=next(from,sourcePoint(event));
@@ -608,7 +630,7 @@
    const result=await api('figures/original',{path:slot.path});if(disposed)return;
    image.onload=()=>{
     if(disposed)return;fit();frame.focus();
-    note.textContent='Drag to draw, move inside the box, or resize from a corner. Shift-drag redraws. Release to apply.';
+    note.textContent='Drag to draw or move the crop. Corners resize; ↻ rotates. Shift-drag redraws. Release to apply.';
    };
    image.onerror=()=>{if(!disposed)note.textContent='Could not display the source image.'};
    image.src=result.image;

@@ -166,3 +166,6 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 .fig-panel-colour button{margin-top:5px;min-height:27px;padding:3px 7px;font-size:11px}
 
 .fig-inline-crop-tools{flex-wrap:wrap}.fig-inline-crop-tools input[type=number]{width:5.5em}.fig-inline-crop-tools button:last-child{margin-left:auto}.fig-crop-frame{background:#000}
+
+.fig-crop-selection .fig-crop-rotate{position:absolute;left:50%;transform:translate(-50%,-50%);width:25px;height:25px;min-height:0;padding:0;display:grid;place-items:center;border:1px solid #121c28;border-radius:50%;background:#5dd6da;color:#10252a;font-size:17px;line-height:1;pointer-events:auto;touch-action:none;cursor:grab;z-index:1}
+.fig-crop-selection .fig-crop-rotate:active{cursor:grabbing}
