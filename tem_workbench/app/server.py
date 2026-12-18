@@ -295,6 +295,20 @@ class Workbench:
         return dict(folder=str(Path(sources[0]['path']).expanduser().resolve()) if len(sources) == 1 else '',
                     images=images, dm4_count=dm4_count, dm4_missing_previews=missing)
 
+    def figure_preprocess_images(self, body):
+        """Narrow the authorized listing to the browser's selected folder."""
+        folder = body.get('folder_filter', '')
+        subfolders = body.get('include_subfolders', True)
+        if not isinstance(folder, str) or not isinstance(subfolders, bool):
+            raise ValueError('Choose a folder and whether to include subfolders.')
+        images = self.figure_listing(body)['images']
+        if folder:
+            images = [row for row in images if (row.get('folder') or '.') == folder
+                      or (subfolders and (folder == '.' or (row.get('folder') or '.').startswith(folder + '/')))]
+        if not images:
+            raise ValueError('No images in the selected folder. Rescan images and choose the folder again.')
+        return images
+
     def reconnect_figure_sources(self, body):
         slots = body.get('slots')
         folder = body.get('search_folder')
@@ -1260,7 +1274,7 @@ def make_handler(app):
                 elif self.path == '/api/figures/index/start':
                     self.send(app.figure_index.start(None, force=body.get('force') is True,
                                                      workers=body.get('workers', 4),
-                                                     image_loader=lambda: app.figure_listing(body)['images']))
+                                                     image_loader=lambda: app.figure_preprocess_images(body)))
                 elif self.path == '/api/figures/index/cancel':
                     self.send(app.figure_index.stop())
                 elif self.path == '/api/figures/inspect':

@@ -12,6 +12,54 @@
  const blank=()=>({schema_version:2,name:'Untitled figure',rows:1,columns:2,aspect:4/3,background:'white',match_tone:false,sharpness:1,crop_metadata:true,scale_bar_overlay:true,scale_bar_position:'left',scale_unit_mode:'free',scale_unit:'um',image_padding:36,export_scale_percent:100,metadata_overlay:[],slots:[{},{}]});
  const isPlaceholder=slot=>slot?.kind==='placeholder'&&!slot.path;
  const hasPanel=slot=>Boolean(slot?.path)||isPlaceholder(slot);
+ function gridPanels(value=recipe){
+  const {slots,columns}=value,rows=Math.ceil(slots.length/columns),owners=new Map(),panels=[];
+  for(let index=0;index<slots.length;index++){
+   const slot=slots[index];
+   if(owners.has(index)){if(hasPanel(slot))throw Error(`Panel ${index+1} overlaps another panel. Move or clear it first.`);continue}
+   const row=Math.floor(index/columns),column=index%columns;
+   const rs=hasPanel(slot)?slot.row_span??1:1,cs=hasPanel(slot)?slot.column_span??1:1;
+   if(!Number.isSafeInteger(rs)||!Number.isSafeInteger(cs)||rs<1||cs<1)throw Error('Panel spans must be positive whole numbers.');
+   if(row+rs>rows||column+cs>columns)throw Error(`Panel ${index+1} extends beyond the grid. Expand the grid or reduce its span.`);
+   for(let r=row;r<row+rs;r++)for(let c=column;c<column+cs;c++){
+    const cell=r*columns+c;if(owners.has(cell))throw Error('Panels overlap. Move or clear them first.');owners.set(cell,index);
+   }
+   panels.push({index,row,column,row_span:rs,column_span:cs});
+  }
+  return panels;
+ }
+ function swapPanels(from,to){
+  const slots=[...recipe.slots];[slots[from],slots[to]]=[slots[to],slots[from]];
+  try{gridPanels({...recipe,slots})}catch(error){status(error.message,true);return false}
+  recipe.slots=slots;selectedPanel=to;changed(true);return true;
+ }
+ function panelLayoutControls(slot,index,host){
+  if(!hasPanel(slot))return;
+  const fields=document.createElement('div');fields.className='fig-panel-fields';
+  const title=document.createElement('h3');title.textContent='Panel layout';host.append(title,fields);
+  for(const [key,label] of [['row_span','Rows spanned'],['column_span','Columns spanned']]){
+   const input=inputField(fields,label,'number',slot[key]??1,value=>{
+    const previous=slot[key];slot[key]=Number(value);
+    try{gridPanels();changed(true)}catch(error){if(previous===undefined)delete slot[key];else slot[key]=previous;input.value=String(previous??1);status(error.message,true);notice.textContent=error.message;notice.hidden=false}
+   },{min:'1',max:String(key==='row_span'?recipe.rows-Math.floor(index/recipe.columns):recipe.columns-index%recipe.columns),step:'1'});
+   input.title='Extends down or right from this slot. Other occupied panels must be moved or cleared first.';
+  }
+  const notice=document.createElement('span');notice.className='fig-layout-error';notice.hidden=true;notice.setAttribute('role','alert');fields.append(notice);
+  if(!slot.path)return;
+  const fitLabel=document.createElement('label');fitLabel.textContent='Image fit';const fit=document.createElement('select');
+  fit.add(new Option('Fill space (crop)','fill'));fit.add(new Option('Fit whole image','fit'));fit.value=slot.fit||'fill';
+  fit.onchange=()=>{slot.fit=fit.value;changed(true)};fitLabel.append(fit);fields.append(fitLabel);
+  const toneLabel=document.createElement('label');toneLabel.textContent='Tone group';const tone=document.createElement('select');
+  tone.add(new Option('No matching','__none'));
+  const groups=[...new Set(['All images',...recipe.slots.map(item=>item.tone_group).filter(Boolean)])];
+  for(const group of groups)tone.add(new Option(group,'group:'+group));tone.add(new Option('New group…','__new'));
+  tone.value=slot.tone_group===null?'__none':'group:'+(slot.tone_group||'All images');
+  tone.title='Match brightness within this group when Match image tone is on. No matching leaves this image independent.';
+  const name=document.createElement('input');name.type='text';name.maxLength=80;name.placeholder='New tone group';name.setAttribute('aria-label','New tone group');name.hidden=true;
+  tone.onchange=()=>{name.hidden=tone.value!=='__new';if(!name.hidden){name.focus();return}slot.tone_group=tone.value==='__none'?null:tone.value.slice(6);changed()};
+  name.onchange=()=>{const value=name.value.trim();if(value){slot.tone_group=value;changed(true)}};
+  toneLabel.append(tone,name);fields.append(toneLabel);
+ }
  function normaliseRecipe(value){
   if(!value||!Array.isArray(value.slots))return blank();
   const next=structuredClone(value),columns=Number(next.columns??2);
@@ -137,9 +185,10 @@
    if(!slot.path)continue;
    const height=(typeof slot.crop_metadata==='boolean'?slot.crop_metadata:recipe.crop_metadata)
     ?Number(slot.content_height||slot.height):Number(slot.height);
-   const zoom=Number(slot.zoom||1),width=Number(slot.width);
+   const zoom=slot.fit==='fit'?1:Number(slot.zoom||1),width=Number(slot.width);
    if(!Number.isFinite(width)||!Number.isFinite(height)||!Number.isFinite(zoom)||width<=0||height<=0||zoom<=0)return null;
-   nativeWidth=Math.max(nativeWidth,Math.ceil(Math.min(width,height*aspect)/zoom));
+   const rs=slot.row_span??1,cs=slot.column_span??1,extent=slot.fit==='fit'?Math.max:Math.min;
+   nativeWidth=Math.max(nativeWidth,Math.ceil(extent((width/zoom-(cs-1)*recipe.image_padding)/cs,(height/zoom-(rs-1)*recipe.image_padding)*aspect/rs)));
   }
   const panelWidth=Math.ceil(nativeWidth*recipe.export_scale_percent/100);
   const panelHeight=Math.ceil(panelWidth/aspect),margin=recipe.image_padding;
@@ -208,11 +257,12 @@
   $('fig-export-scale').value=String(recipe.export_scale_percent);
   $('fig-export-scale-number').value=String(recipe.export_scale_percent);
   for(const input of document.querySelectorAll('[data-figure-meta]'))input.checked=recipe.metadata_overlay.includes(input.dataset.figureMeta);
+  let panels;try{panels=gridPanels()}catch(error){status(error.message,true);panels=recipe.slots.map((_,index)=>({index}))}
   const placeholders=recipe.slots.filter(isPlaceholder).length;
-  $('fig-count').textContent=`${recipe.slots.filter(hasPanel).length} of ${recipe.slots.length} filled`+(placeholders?` · ${placeholders} placeholder${placeholders===1?'':'s'}`:'');
+  $('fig-count').textContent=`${recipe.slots.filter(hasPanel).length} of ${panels.length} filled`+(placeholders?` · ${placeholders} placeholder${placeholders===1?'':'s'}`:'');
   $('fig-open-browser').disabled=!files.length;
-  $('fig-export').disabled=$('fig-export').dataset?.exporting==='true'||!recipe.slots.length||recipe.slots.some(slot=>!isPlaceholder(slot)&&(!slot.path||
-   recipe.scale_bar_overlay&&slot.scale_mode!=='keep'&&(slot.scale_mode==='metadata'?!slot.pixel_size_nm:!slot.scale_nm||!slot.bar_px)));
+  $('fig-export').disabled=$('fig-export').dataset?.exporting==='true'||!recipe.slots.length||panels.some(({index})=>{const slot=recipe.slots[index];return !isPlaceholder(slot)&&(!slot.path||
+   recipe.scale_bar_overlay&&slot.scale_mode!=='keep'&&(slot.scale_mode==='metadata'?!slot.pixel_size_nm:!slot.scale_nm||!slot.bar_px))});
   updateExportEstimate();
  }
  function saveTags(){WorkbenchWorkspace.writeRaw('tem-figures-tags-v1',JSON.stringify(tagRows))}
@@ -548,7 +598,7 @@
    for(const [text,delta] of [['↑',-1],['↓',1]]){
     const button=document.createElement('button');button.type='button';button.textContent=text;button.title=`Move panel ${delta<0?'up':'down'}`;
     button.disabled=index+delta<0||index+delta>=recipe.slots.length;
-    button.onclick=()=>{[recipe.slots[index],recipe.slots[index+delta]]=[recipe.slots[index+delta],recipe.slots[index]];selectedPanel=index+delta;changed(true)};head.append(button);
+    button.onclick=()=>swapPanels(index,index+delta);head.append(button);
    }
    const remove=document.createElement('button');remove.type='button';remove.textContent='Clear';remove.title='Clear this slot';remove.disabled=!hasPanel(slot);
    remove.onclick=()=>{recipe.slots[index]={};changed(true)};head.append(remove);heading.append(head);
@@ -574,7 +624,7 @@
    if(slot.path)annotationEditor(slot,previewPane,previewImage);
    if(isPlaceholder(slot))previewPane.append(previewImage);
    previewPane.append(previewStatus);
-   sourcePane.append(sourceTitle,sourceButtons);editPane.append(editTitle);
+   sourcePane.append(sourceTitle,sourceButtons);panelLayoutControls(slot,index,sourcePane);editPane.append(editTitle);
    columns.append(sourcePane,editPane,previewPane);card.append(columns);
    if(isPlaceholder(slot)){
     columns.classList.add('fig-placeholder-columns');editPane.remove();sourceTitle.textContent='Placeholder details';
@@ -685,7 +735,7 @@
    }
    colourLabel.append(colourActions);
    inputField(fields,'Zoom ×','number',slot.zoom||1,value=>{const next=Number(value);
-    if(value&&next>=1&&next<=20){slot.zoom=next;changed()}}, {min:'1',max:'20',step:'0.1'},true);
+    if(value&&next>=1&&next<=20){slot.zoom=next;changed()}}, {min:'1',max:'20',step:'0.1'},true).disabled=slot.fit==='fit';
    inputField(fields,'Brightness ×','number',slot.brightness??1,value=>{const next=Number(value);
     if(value&&next>=.25&&next<=3){slot.brightness=next;changed()}}, {min:'0.25',max:'3',step:'0.05'},true);
    inputField(fields,'Contrast ×','number',slot.contrast??1,value=>{const next=Number(value);
@@ -731,8 +781,8 @@
     status(native?'DM4 metadata refreshed.':info.footer_detected?`Footer found at row ${info.content_height}.`:'No footer found. Set the crop row manually if needed.');
    }catch(error){status(error.message,true)}};
    sourceButtons.append(detect);
-   inputField(fields,'Centre X, %','range',Math.round((slot.center_x??.5)*100),value=>{slot.center_x=Number(value)/100;changed()}, {min:'0',max:'100',step:'1'});
-   inputField(fields,'Centre Y, %','range',Math.round((slot.center_y??.5)*100),value=>{slot.center_y=Number(value)/100;changed()}, {min:'0',max:'100',step:'1'});
+   inputField(fields,'Centre X, %','range',Math.round((slot.center_x??.5)*100),value=>{slot.center_x=Number(value)/100;changed()}, {min:'0',max:'100',step:'1'}).disabled=slot.fit==='fit';
+   inputField(fields,'Centre Y, %','range',Math.round((slot.center_y??.5)*100),value=>{slot.center_y=Number(value)/100;changed()}, {min:'0',max:'100',step:'1'}).disabled=slot.fit==='fit';
    editPane.append(fields);
    const note=document.createElement('p');note.className='hint';note.textContent=`${slot.name} · ${slot.width} × ${slot.height} px · ${effectiveCrop()?slot.height-(slot.content_height||slot.height):0} bottom rows removed · ${(slot.scale_mode==='metadata'?slot.pixel_size_source:slot.scale_source)||(native?'No spatial calibration recorded':'confirm printed scale value')}${slot.analysis?` · linked analysis: ${slot.analysis.path.split(/[\\/]/).at(-1)}`:''}`;editPane.append(note);
    host.append(card);
@@ -740,7 +790,8 @@
   sync();
  }
  function addPlaceholder(index){
-  if(index==null)index=!hasPanel(recipe.slots[selectedPanel])?selectedPanel:recipe.slots.findIndex(slot=>!hasPanel(slot));
+  const empty=gridPanels().filter(entry=>!hasPanel(recipe.slots[entry.index])).map(entry=>entry.index);
+  if(index==null)index=empty.includes(selectedPanel)?selectedPanel:empty[0]??-1;
   if(index<0||!recipe.slots[index]||hasPanel(recipe.slots[index])){
    status('Clear a slot or expand the grid before adding a placeholder.',true);return;
   }
@@ -750,6 +801,7 @@
  function openSlot(index){
   if(index<0||index>=recipe.slots.length)return;
   hideOutputHover();
+  if(!hasPanel(recipe.slots[index])){selectedPanel=index;openImageBrowser();return}
   selectedPanel=index;selectedAnnotation=-1;annotationTool='select';renderCards();
   if(!$('fig-slot-dialog').open)$('fig-slot-dialog').showModal();
   schedulePanelPreview();
@@ -757,6 +809,11 @@
  function previewPanelHit(event){
   const image=event.currentTarget,rect=image.getBoundingClientRect();
   if(!rect.width||!previewLayout||image.naturalWidth!==previewLayout.width||image.naturalHeight!==previewLayout.height)return null;
+  if(previewLayout.panels){
+   const scale=image.naturalWidth/rect.width,x=(event.clientX-rect.left)*scale,y=(event.clientY-rect.top)*scale;
+   const hit=previewLayout.panels.find(panel=>x>=panel.x&&y>=panel.y&&x<panel.x+panel.width&&y<panel.y+panel.height);
+   return hit?{...hit,localX:x-hit.x,localY:y-hit.y}:null;
+  }
   const {panel_width:width,panel_height:height,margin,columns,rows}=previewLayout;
   const scale=image.naturalWidth/rect.width,gap=margin;
   const x=(event.clientX-rect.left)*scale-margin,y=(event.clientY-rect.top)*scale-margin;
@@ -838,8 +895,7 @@
   suppressOutputClick=true;setTimeout(()=>{suppressOutputClick=false},0);
   const hit=previewPanelHit(event);
   if(!hit||hit.index===previous.from)return;
-  [recipe.slots[previous.from],recipe.slots[hit.index]]=[recipe.slots[hit.index],recipe.slots[previous.from]];
-  selectedPanel=hit.index;changed(true);
+  swapPanels(previous.from,hit.index);
  }
  async function showOriginal(slot){
   const dialog=$('fig-original-dialog');$('fig-original-title').textContent=`Compare original · ${slot.name}`;
@@ -957,6 +1013,11 @@
  function indexControls(){
   const active=indexJob?.state==='running';
   for(const prefix of ['fig-','fig-browser-']){
+   const folder=prefix==='fig-browser-'?$('fig-filter-folder').value:'';
+   $(prefix+'preprocess').textContent=folder?'Preprocess folder':'Preprocess all folders';
+   const scope=folder?(folder==='.'?'Top folder':folder):'All folders in the selected source';
+   const help=scope+(folder?($('fig-filter-subfolders').checked?' · including subfolders':' · this folder only'):'');
+   $(prefix+'preprocess').title=$(prefix+'reprocess-ocr').title=help;
    $(prefix+'preprocess').disabled=$(prefix+'reprocess-ocr').disabled=indexStarting||active||!files.length;
    $(prefix+'preprocess-cancel').hidden=!active;
    $(prefix+'ocr-workers').disabled=indexStarting||active;
@@ -965,11 +1026,13 @@
  function indexMessage(message){
   for(const prefix of ['fig-','fig-browser-'])$(prefix+'preprocess-status').textContent=message;
  }
- async function startPreprocess(force=false){
+ async function startPreprocess(force=false,browser=false){
   if(indexStarting||indexJob?.state==='running')return;
+  const selection={...sourceSelection(),folder_filter:browser?$('fig-filter-folder').value:'',
+   include_subfolders:browser?$('fig-filter-subfolders').checked:true};
   indexStarting=true;indexControls();indexMessage('Starting metadata preprocessing…');
   try{
-   const result=await api('figures/index/start',{...sourceSelection(),force,workers:Number($('fig-ocr-workers').value)});
+   const result=await api('figures/index/start',{...selection,force,workers:Number($('fig-ocr-workers').value)});
    indexStarting=false;showIndexStatus(result);refreshIndex();
   }catch(error){indexStarting=false;indexControls();indexMessage(error.message)}
  }
@@ -1090,6 +1153,7 @@
  }
  function renderBrowser(){
   hideHover();
+  indexControls();
   const host=$('fig-browser-list');host.replaceChildren();
   const visible=matchingBrowserFiles();
   $('fig-browser-count').textContent=`${visible.length} of ${files.length} images`;
@@ -1143,7 +1207,8 @@
    // Different source pixels start a new panel; their annotations cannot be reused.
    const sameSource=Boolean(previous.sha256)&&previous.sha256===info.sha256;
    const slot=sameSource?{...previous,path:info.path,name:info.name,metadata_sidecar:info.metadata_sidecar,analysis:info.analysis}
-    :{...info,label:info.name.replace(/\.[^.]+$/,''),zoom:1,center_x:.5,center_y:.5};
+    :{...info,label:info.name.replace(/\.[^.]+$/,''),zoom:1,center_x:.5,center_y:.5,
+      ...Object.fromEntries(['row_span','column_span','fit','tone_group'].filter(key=>Object.hasOwn(previous,key)).map(key=>[key,previous[key]]))};
    slot.source_project=WorkbenchWorkspace.projectForPath(path)||null;
    recipe.slots[index]=slot;selectedPanel=index;
    changed(true);return true;
@@ -1184,7 +1249,8 @@
  }
  function transposeLayout(){
   const {rows,columns,slots}=recipe;
-  recipe.slots=Array.from({length:rows*columns},(_,index)=>slots[(index%rows)*columns+Math.floor(index/rows)]||{});
+  recipe.slots=Array.from({length:rows*columns},(_,index)=>{const slot=slots[(index%rows)*columns+Math.floor(index/rows)]||{};
+   if(slot.row_span!==undefined||slot.column_span!==undefined)return {...slot,row_span:slot.column_span??1,column_span:slot.row_span??1};return slot});
   selectedPanel=(selectedPanel%columns)*rows+Math.floor(selectedPanel/columns);
   recipe.rows=columns;recipe.columns=rows;recipe.transposed=!recipe.transposed;changed(true);
  }
@@ -1196,7 +1262,9 @@
   if(recipe.slots.slice(total).some(hasPanel)){
    status('Clear or move panels outside the new layout first.',true);sync();return;
   }
-  recipe.rows=rows;recipe.columns=columns;recipe.transposed=false;recipe.slots.length=total;
+  const slots=recipe.slots.slice(0,total);while(slots.length<total)slots.push({});
+  try{gridPanels({...recipe,rows,columns,slots})}catch(error){status(error.message,true);sync();return}
+  recipe.rows=rows;recipe.columns=columns;recipe.transposed=false;recipe.slots=slots;
   for(let index=0;index<total;index++)recipe.slots[index]??={};
   selectedPanel=Math.min(selectedPanel,total-1);changed(true);
  }
@@ -1244,8 +1312,10 @@
    $('fig-cancel-previews').onclick=$('fig-browser-cancel-previews').onclick=async()=>{try{showPreviewStatus(await api('previews/cancel',{}));pollPreviews()}
     catch(error){previewError(error.message)}};
    showPreviewStatus(config.preview_job);if(config.preview_job?.state==='running')pollPreviews();
-   $('fig-preprocess').onclick=$('fig-browser-preprocess').onclick=()=>startPreprocess();
-   $('fig-reprocess-ocr').onclick=$('fig-browser-reprocess-ocr').onclick=()=>startPreprocess(true);
+   $('fig-preprocess').onclick=()=>startPreprocess();
+   $('fig-browser-preprocess').onclick=()=>startPreprocess(false,true);
+   $('fig-reprocess-ocr').onclick=()=>startPreprocess(true);
+   $('fig-browser-reprocess-ocr').onclick=()=>startPreprocess(true,true);
    $('fig-preprocess-cancel').onclick=$('fig-browser-preprocess-cancel').onclick=async()=>{try{await api('figures/index/cancel',{});refreshIndex()}
     catch(error){indexMessage(error.message)}};
    $('fig-browser-close').onclick=()=>{$('fig-browser-dialog').close();hideHover()};

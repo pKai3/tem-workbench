@@ -543,6 +543,29 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(service.store.study(study['id'])['source']['roi'],[7,9,71,83])
         self.assertEqual(source.read_bytes(),before)
 
+    def test_full_file_metadata_does_not_leave_footer_in_prepared_specimen(self):
+        from tests.test_footer_detection import specimen_with_footer
+        source = self.root / 'sem.tif'
+        specimen_with_footer().save(source)
+        source.with_suffix('.txt').write_text('[SemImageFile]\nDataSize=1280x1040\nPixelSize=3457.03\n')
+        before = source.read_bytes()
+        def uncalibrated(_): raise ValueError('Calibrate first')
+        engine = SimpleNamespace(files={'image':source}, file_rows={'image':{}}, dm_reader=None,
+            allowed_path=lambda path:Path(path).resolve()==source.resolve(), load=uncalibrated,
+            output_for=lambda _:self.root)
+        service = Segmentation(SimpleNamespace(config_path=self.root/'.tem-paths.json',engine=engine,lock=threading.RLock()))
+        self.addCleanup(service.close)
+        with patch('tem_workbench.figures.creator._ocr_image',return_value=''):
+            prepared = service.prepare({'file_id':'image'})
+        self.assertEqual(prepared['roi'],[0,0,1280,960])
+        self.assertTrue(prepared['inspection']['footer_detected'])
+        self.assertEqual(prepared['pixel_size_nm'],3457.03)
+        created = service.create(dict(file_id='image',preparation_token=prepared['token'],roi=prepared['roi'],
+                                      calibration={'pixel_width':3457.03,'pixel_height':3457.03,'unit':'nm'}))
+        with Image.open(service.store.folder(created['id'])/'source.tif') as crop:
+            np.testing.assert_array_equal(np.asarray(crop),np.asarray(specimen_with_footer())[:960])
+        self.assertEqual(source.read_bytes(),before)
+
     def test_folder_plan_respects_scope_and_groups_immediate_subfolders(self):
         from tem_workbench.figures.creator import list_images
         root=(self.root/'sources').resolve();root.mkdir()

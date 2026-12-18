@@ -27,7 +27,7 @@ from tem_workbench.storage.preview_files import sidecar_path
 from tem_workbench.figures import dm4_source, instrument_metadata
 
 EXTENSIONS = {'.dm4', '.tif', '.tiff', '.png', '.jpg', '.jpeg'}
-INSPECTION_VERSION = 14
+INSPECTION_VERSION = 15
 WINDOWS_OCR = RESOURCES / 'tesseract-windows-x64'
 MAX_SOURCE_PIXELS = dm4_source.MAX_SOURCE_PIXELS
 MAX_EXACT_ESTIMATE_PIXELS = 8_000_000
@@ -487,22 +487,48 @@ def _footer_and_bar(image, recorded_footer=None):
     gray = np.asarray(image.convert('L'))
     height, width = gray.shape
     dark = np.mean(gray < 35, axis=1)
-    footer = recorded_footer if recorded_footer is not None else next((y for y in range(max(1, int(height * .65)), int(height * .98))
-                   if dark[y] > .96 and dark[y - 1] < .75
-                   and np.mean(dark[y:y + 6]) > .96), None)
+    # Some microscopes record specimen dimensions; others include the info
+    # strip in DataSize. Full file dimensions do not prove there is no footer.
+    # Only a recorded boundary inside the image can replace pixel detection.
+    footer = recorded_footer if recorded_footer is not None and 0 < recorded_footer < height else None
+    recorded_boundary = footer is not None
+    if footer is None:
+        sample = gray[-max(4, min(32, round(height * .01))):]
+        background = int(np.bincount(sample.ravel(), minlength=256).argmax())
+        # A dark specimen edge above a light footer is not itself the footer.
+        if background < 35:
+            footer = next((y for y in range(max(1, int(height * .65)), int(height * .98))
+                           if dark[y] > .96 and dark[y - 1] < .75
+                           and np.mean(dark[y:y + 6]) > .96), None)
     if footer is None:
         # Short TEM footers and light-background strips need not start with six
         # empty black rows. Require a sharp boundary and a sustained flat band.
-        sample = gray[-max(4, min(32, round(height * .01))):]
-        background = int(np.bincount(sample.ravel(), minlength=256).argmax())
         flat = np.mean((gray >= max(0, background - 20)) & (gray <= min(255, background + 20)), axis=1)
-        for y in range(max(1, int(height * .65)), height - 11):
+        for y in range(max(1, int(height * .65)), height - 7):
             if (flat[y] >= .85 and flat[y] - flat[y - 1] > .2
                     and np.median(flat[y:]) >= .85 and np.mean(flat[y:]) >= .8):
                 footer = y
                 break
     if footer is None or footer >= height:
         return height, None
+    if not recorded_boundary:
+        # A ruler/text can touch the top of the strip and cover the otherwise
+        # flat row used to locate it. Include those rows only when they share
+        # the footer's flat background and near-binary annotation palette.
+        # Texture above the strip stops this extension; OCR is not involved.
+        background = int(np.median(gray[footer:]))
+        ink = 255 if background < 128 else 0
+        for y in range(footer - 1, max(int(height * .65), footer - min(128, max(8, height // 20))) - 1, -1):
+            row = gray[y].astype(np.int16)
+            flat = np.abs(row - background) <= 20
+            annotation = np.abs(row - ink) <= 35
+            if np.mean(flat | annotation) < .96:
+                break
+            edges = np.flatnonzero(np.diff(np.r_[False, flat, False]))
+            longest = max(edges[1::2] - edges[::2], default=0)
+            if longest < width * .35:
+                break
+            footer = y
     region = gray[footer:]
     background = int(np.median(region))
     labels, _ = ndimage.label(region > 180 if background < 128 else region < 75)
@@ -602,7 +628,8 @@ def inspect_image(path, *, dm_reader=None):
         return dict(path=str(source), name=source.name, sha256=_digest(source), width=width,
                     height=height, content_height=footer, detected_content_height=footer,
                     footer_detected=footer < height,
-                    content_height_source=recorded.get('content_height_source', 'Image pixels'),
+                    content_height_source=(recorded.get('content_height_source', 'Image pixels')
+                                           if footer == recorded.get('content_height') else 'Image pixels'),
                     pixel_size_nm=recorded.get('pixel_size_nm'), pixel_size_source=recorded.get('pixel_size_source'),
                     bar=bar, bar_px=bar['w'] if bar else None, scale_nm=scale_nm,
                     scale_source=scale_source, sidecar_bar_px=sidecar_bar_px, analysis=analysis,
@@ -712,12 +739,13 @@ def _figure_scale_unit(recipe):
             height = float((slot.get('content_height') or slot.get('height') or 0)
                            if _crop_metadata(slot, recipe.get('crop_metadata', True))
                            else (slot.get('height') or 0))
-            zoom = float(slot.get('zoom', 1))
+            zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
             pixel_size = (float(slot.get('pixel_size_nm') or 0) if slot.get('scale_mode') == 'metadata'
                           else float(slot.get('scale_nm') or 0) / float(slot.get('bar_px') or 0))
             if all(math.isfinite(v) and v > 0 for v in (width, height, zoom, pixel_size)):
                 # Physical crop width is independent of preview/export resolution.
-                distances.append(_nice_bar(pixel_size * min(width, height * aspect) / zoom, 1))
+                panel_aspect = width / height if slot.get('fit') == 'fit' else _slot_aspect(slot, aspect, recipe)
+                distances.append(_nice_bar(pixel_size * min(width, height * panel_aspect) / zoom, 1))
         except (TypeError, ValueError, ZeroDivisionError):
             continue  # Uncalibrated preview panels do not choose the shared unit.
     if not distances:
@@ -962,11 +990,64 @@ def _scale_font(width, style, label, length):
         size = max(size + 1, math.ceil(size * required / max(1, text_width)))
 
 
-def _tone_target(slots, aspect, figure_crop_metadata=True, dm_reader=None):
-    ranges = [_tone_quantiles(_panel(slot, 240, aspect, strict=False, raw_only=True,
-                                     figure_crop_metadata=figure_crop_metadata, dm_reader=dm_reader))
-              for slot in slots if slot.get('path')]
-    return tone_target(ranges)
+def _tone_group(slot):
+    group = slot.get('tone_group', 'All images')
+    if group is not None and (not isinstance(group, str) or not group.strip() or len(group) > 80):
+        raise ValueError('Use a tone group name of 1–80 characters, or exclude the panel.')
+    return group.strip() if group is not None else None
+
+
+def _tone_targets(recipe, aspect, dm_reader=None):
+    groups = {}
+    if recipe.get('match_tone'):
+        for slot in recipe.get('slots', []):
+            group = _tone_group(slot)
+            if slot.get('path') and group is not None:
+                panel = _panel(slot, 240, _slot_aspect(slot, aspect, recipe), strict=False,
+                               raw_only=True, figure_crop_metadata=recipe.get('crop_metadata', True),
+                               dm_reader=dm_reader)
+                groups.setdefault(group, []).append(_tone_quantiles(panel))
+    return {group: tone_target(ranges) for group, ranges in groups.items()}
+
+
+def _span(slot, key):
+    value = slot.get(key, 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError('Panel spans must be positive whole numbers.')
+    return value
+
+
+def _grid_panels(recipe):
+    """Resolve anchor slots and covered cells without discarding any occupied slot."""
+    slots, columns = recipe['slots'], _figure_columns(recipe)
+    rows, covered, panels = math.ceil(len(slots) / columns), {}, []
+    for index, slot in enumerate(slots):
+        occupied = bool(slot.get('path')) or _is_placeholder(slot)
+        if index in covered:
+            if occupied:
+                raise ValueError(f'Panel {index + 1} overlaps panel {covered[index] + 1}. Move or clear it first.')
+            continue
+        rs, cs = (_span(slot, 'row_span'), _span(slot, 'column_span')) if occupied else (1, 1)
+        row, column = divmod(index, columns)
+        if row + rs > rows or column + cs > columns:
+            raise ValueError(f'Panel {index + 1} extends beyond the grid. Expand the grid or reduce its span.')
+        for r in range(row, row + rs):
+            for c in range(column, column + cs):
+                cell = r * columns + c
+                if cell in covered:
+                    raise ValueError(f'Panel {index + 1} overlaps another panel. Move or clear it first.')
+                covered[cell] = index
+        panels.append(dict(index=index, row=row, column=column, row_span=rs, column_span=cs))
+    return panels
+
+
+def _slot_aspect(slot, aspect, recipe):
+    width = _export_panel_width(recipe.get('slots', []), aspect, recipe.get('crop_metadata', True),
+                                recipe.get('image_padding', 36))
+    width = math.ceil(width * recipe.get('export_scale_percent', 100) / 100)
+    padding = recipe.get('image_padding', 36)
+    return ((_span(slot, 'column_span') * width + (_span(slot, 'column_span') - 1) * padding) /
+            (_span(slot, 'row_span') * math.ceil(width / aspect) + (_span(slot, 'row_span') - 1) * padding))
 
 
 def _crop_metadata(slot, figure_crop_metadata):
@@ -1044,7 +1125,7 @@ def _figure_aspect(recipe):
     return aspect
 
 
-def _export_panel_width(slots, aspect, figure_crop_metadata):
+def _export_panel_width(slots, aspect, figure_crop_metadata, padding=36):
     """Keep every displayed source crop at or above its native pixel size."""
     width = 1000
     for slot in slots:
@@ -1053,10 +1134,16 @@ def _export_panel_width(slots, aspect, figure_crop_metadata):
         image_width = float(slot.get('width') or 0)
         image_height = float((slot.get('content_height') or slot.get('height') or 0)
                              if _crop_metadata(slot, figure_crop_metadata) else (slot.get('height') or 0))
-        zoom = float(slot.get('zoom', 1))
+        zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
         if not all(math.isfinite(value) and value > 0 for value in (image_width, image_height, zoom)):
             raise ValueError('Reinspect each source image before full-resolution export.')
-        native_crop = min(image_width, image_height * aspect) / zoom
+        rs, cs = _span(slot, 'row_span'), _span(slot, 'column_span')
+        fit = slot.get('fit', 'fill')
+        if fit not in ('fill', 'fit'):
+            raise ValueError('Choose Fill space or Fit whole image.')
+        extent = max if fit == 'fit' else min
+        native_crop = extent((image_width / zoom - (cs - 1) * padding) / cs,
+                             (image_height / zoom - (rs - 1) * padding) * aspect / rs)
         width = max(width, math.ceil(native_crop))
     return width
 
@@ -1128,31 +1215,37 @@ def estimate_png_size(recipe, *, dm_reader=None):
     if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not math.isfinite(percent) or not 25 <= percent <= 100:
         raise ValueError('Export size must be between 25% and 100%.')
     aspect = _figure_aspect(recipe)
-    panel_width = math.ceil(_export_panel_width(slots, aspect, crop_metadata) * percent / 100)
+    panel_width = math.ceil(_export_panel_width(slots, aspect, crop_metadata, padding) * percent / 100)
     panel_height = math.ceil(panel_width / aspect)
     canvas_width = columns * panel_width + (columns + 1) * padding
     canvas_height = math.ceil(len(slots) / columns) * panel_height + (math.ceil(len(slots) / columns) + 1) * padding
-    filled = [slot for slot in slots if _is_placeholder(slot) or slot.get('path')]
+    grid = _grid_panels(recipe)
+    filled = [slots[entry['index']] for entry in grid if _is_placeholder(slots[entry['index']]) or slots[entry['index']].get('path')]
     if not filled:
         raise ValueError('Choose an image or placeholder to estimate the PNG size.')
-    if canvas_width * canvas_height <= MAX_EXACT_ESTIMATE_PIXELS and len(filled) == len(slots):
+    if canvas_width * canvas_height <= MAX_EXACT_ESTIMATE_PIXELS and len(filled) == len(grid):
         return {'estimated_size_bytes': len(render(recipe, dm_reader=dm_reader)), 'width': canvas_width,
                 'height': canvas_height, 'exact': True}
     rates = []
     for slot in filled:
+        slot_width = _span(slot, 'column_span') * panel_width + (_span(slot, 'column_span') - 1) * padding
+        slot_height = _span(slot, 'row_span') * panel_height + (_span(slot, 'row_span') - 1) * padding
+        slot_aspect = slot_width / slot_height
         if _is_placeholder(slot):
             stream = BytesIO()
-            _placeholder_panel(slot, panel_width, aspect).save(stream, format='PNG')
-            rates.append(len(stream.getvalue()) / (panel_width * panel_height))
+            _placeholder_panel(slot, slot_width, slot_aspect).save(stream, format='PNG')
+            rates.append(len(stream.getvalue()) / (slot_width * slot_height))
             continue
         source = _source(slot['path'])
         if _digest(source) != slot.get('sha256'):
             raise ValueError(f'{source.name} changed since this panel was saved. Replace it explicitly.')
         height = int(slot.get('content_height') or slot.get('height') or 0)
+        sample_aspect = (float(slot['width']) / (height if _crop_metadata(slot, crop_metadata) else float(slot['height']))) if slot.get('fit') == 'fit' else slot_aspect
+        sample_width = min(slot_width, math.floor(slot_height * sample_aspect))
         rates.append(_sampled_png_bytes_per_pixel(
             slot['path'], slot.get('sha256'), height,
-            _crop_metadata(slot, crop_metadata), aspect, float(slot.get('zoom', 1)),
-            float(slot.get('center_x', .5)), float(slot.get('center_y', .5)), panel_width, dm_reader))
+            _crop_metadata(slot, crop_metadata), sample_aspect, 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1)),
+            float(slot.get('center_x', .5)), float(slot.get('center_y', .5)), sample_width, dm_reader))
     # Allow for labels, bars and compression-stream variation outside sampled patches.
     estimate = round(canvas_width * canvas_height * (sum(rates) / len(rates)) * 1.05)
     return {'estimated_size_bytes': estimate, 'width': canvas_width,
@@ -1173,6 +1266,33 @@ def _adjust_tone(image, slot, target):
 
 
 def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure_sharpness=1,
+           figure_crop_metadata=True, figure_scale_bar_overlay=True,
+           figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None,
+           background='white'):
+    fit = slot.get('fit', 'fill')
+    if fit not in ('fill', 'fit'):
+        raise ValueError('Choose Fill space or Fit whole image.')
+    height = math.ceil(width / aspect)
+    image_width, image_aspect = width, aspect
+    if fit == 'fit':
+        source_height = float(slot.get('content_height') or slot.get('height') or 0) if _crop_metadata(slot, figure_crop_metadata) else float(slot.get('height') or 0)
+        source_width = float(slot.get('width') or 0)
+        if source_height <= 0 or source_width <= 0:
+            raise ValueError('Reinspect this image before fitting it to the panel.')
+        image_aspect = source_width / source_height
+        image_width = max(1, min(width, math.floor(height * image_aspect)))
+    image_slot = dict(slot, zoom=1, center_x=.5, center_y=.5) if fit == 'fit' else slot
+    panel = _image_panel(image_slot, image_width, image_aspect, strict, tone_target, raw_only,
+                         figure_sharpness, figure_crop_metadata, figure_scale_bar_overlay,
+                         figure_scale_bar_position, figure_scale_unit, dm_reader)
+    if raw_only or panel.size == (width, height):
+        return panel
+    canvas = Image.new('RGB', (width, height), background)
+    canvas.paste(panel, ((width - panel.width) // 2, (height - panel.height) // 2))
+    return canvas
+
+
+def _image_panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure_sharpness=1,
            figure_crop_metadata=True, figure_scale_bar_overlay=True,
            figure_scale_bar_position='left', figure_scale_unit=None, dm_reader=None):
     source = _source(slot['path'])
@@ -1199,7 +1319,7 @@ def _panel(slot, width, aspect, strict, tone_target=None, raw_only=False, figure
     if strict and figure_scale_bar_overlay and scale_mode == 'keep' and isinstance(bar, dict) and bar.get('y', -1) >= content_height:
         raise ValueError(f'The source scale bar for {source.name} is outside the cropped field. Add a calibrated bar.')
     image = image.crop((0, 0, image.width, content_height))
-    zoom = float(slot.get('zoom', 1))
+    zoom = 1.0 if slot.get('fit') == 'fit' else float(slot.get('zoom', 1))
     cx, cy = float(slot.get('center_x', .5)), float(slot.get('center_y', .5))
     if not (1 <= zoom <= 20 and 0 <= cx <= 1 and 0 <= cy <= 1):
         raise ValueError('Panel zoom and centre must be within the image.')
@@ -1320,7 +1440,7 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     scale_percent = recipe.get('export_scale_percent', 100)
     if isinstance(scale_percent, bool) or not isinstance(scale_percent, (int, float)) or not math.isfinite(scale_percent) or not 25 <= scale_percent <= 100:
         raise ValueError('Export size must be between 25% and 100%.')
-    export_width = math.ceil(_export_panel_width(slots, aspect, figure_crop_metadata) * scale_percent / 100)
+    export_width = math.ceil(_export_panel_width(slots, aspect, figure_crop_metadata, padding) * scale_percent / 100)
     width = 420 if preview else export_width
     rows = math.ceil(len(slots) / columns)
     if preview and preview_width is not None:
@@ -1342,18 +1462,25 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     gap = margin
     tile_height = math.ceil(width / aspect)
     color = 'white' if recipe.get('background', 'white') == 'white' else '#101820'
-    tone_target = _tone_target(slots, aspect, figure_crop_metadata, dm_reader) if recipe.get('match_tone') else None
+    targets = _tone_targets(recipe, aspect, dm_reader)
     figure_sharpness = float(recipe.get('sharpness', 1))
     if not math.isfinite(figure_sharpness) or not 0 <= figure_sharpness <= 3:
         raise ValueError('Figure sharpness must be between 0 and 3.')
     figure_width = columns * width + (columns + 1) * margin
     figure_height = rows * tile_height + (rows + 1) * margin
+    panels = _grid_panels(recipe)
     figure = Image.new('RGB', (figure_width, figure_height), color)
-    for index, slot in enumerate(slots):
-        x = margin + (index % columns) * (width + gap)
-        y = margin + (index // columns) * (tile_height + gap)
+    for entry in panels:
+        index = entry['index']
+        slot = slots[index]
+        x = margin + entry['column'] * (width + gap)
+        y = margin + entry['row'] * (tile_height + gap)
+        panel_width = entry['column_span'] * width + (entry['column_span'] - 1) * gap
+        panel_height = entry['row_span'] * tile_height + (entry['row_span'] - 1) * gap
+        panel_aspect = panel_width / panel_height
+        entry.update(x=x, y=y, width=panel_width, height=panel_height)
         if _is_placeholder(slot):
-            figure.paste(_placeholder_panel(slot, width, aspect), (x, y))
+            figure.paste(_placeholder_panel(slot, panel_width, panel_aspect), (x, y))
         elif not slot.get('path'):
             if not preview:
                 raise ValueError(f'Choose an image or create a placeholder for slot {index + 1} before export.')
@@ -1368,14 +1495,14 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
                              fill='#263445' if color == 'white' else '#edf5fc')
             figure.paste(panel, (x, y))
         else:
-            panel = _panel(slot, width, aspect, strict=not preview, tone_target=tone_target,
+            panel = _panel(slot, panel_width, panel_aspect, strict=not preview, tone_target=targets.get(_tone_group(slot)),
                            figure_sharpness=figure_sharpness, figure_crop_metadata=figure_crop_metadata,
                            figure_scale_bar_overlay=scale_bar_overlay,
                            figure_scale_bar_position=scale_bar_position,
-                           figure_scale_unit=scale_unit, dm_reader=dm_reader)
+                           figure_scale_unit=scale_unit, dm_reader=dm_reader, background=color)
             label = str(slot.get('label') or Path(slot['path']).stem)[:120]
             lines = _metadata_lines(slot, metadata_overlay)
-            reserved = _metadata_reserved(width, lines)
+            reserved = _metadata_reserved(panel_width, lines)
             if slot.get('label_visible', True):
                 panel = _badge(panel, label, slot.get('label_colour'), reserved_right=reserved)
             figure.paste(_annotations(_metadata_badge(panel, lines), slot), (x, y))
@@ -1383,7 +1510,7 @@ def _render(recipe, preview=False, *, dm_reader=None, preview_width=None):
     figure.save(stream, format='PNG', dpi=(300, 300))
     return stream.getvalue(), dict(width=figure_width, height=figure_height,
                                    panel_width=width, panel_height=tile_height,
-                                   margin=margin, columns=columns, rows=rows)
+                                   margin=margin, columns=columns, rows=rows, panels=panels)
 
 
 def render(recipe, preview=False, *, dm_reader=None):
@@ -1406,6 +1533,9 @@ def panel_preview(slot, aspect=4 / 3, metadata_overlay=None, recipe=None, width=
     aspect = _figure_aspect(recipe) if recipe else float(aspect)
     if not recipe and aspect not in (1, 4 / 3, 16 / 9):
         raise ValueError('Choose square, 4:3 or 16:9 panels.')
+    base_aspect = aspect
+    if recipe:
+        aspect = _slot_aspect(slot, aspect, recipe)
     if _is_placeholder(slot):
         stream = BytesIO()
         _placeholder_panel(slot, width, aspect).save(stream, format='PNG')
@@ -1414,13 +1544,14 @@ def panel_preview(slot, aspect=4 / 3, metadata_overlay=None, recipe=None, width=
     scale_bar_overlay = recipe.get('scale_bar_overlay', True) if recipe else True
     scale_bar_position = recipe.get('scale_bar_position', 'left') if recipe else 'left'
     scale_unit = _figure_scale_unit(recipe or {'slots': [slot], 'aspect': aspect})
-    tone_target = _tone_target(recipe.get('slots', []), aspect, crop_metadata, dm_reader) if recipe and recipe.get('match_tone') else None
+    tone_target = _tone_targets(recipe, base_aspect, dm_reader).get(_tone_group(slot)) if recipe else None
     panel = _panel(slot, width, aspect, strict=False, tone_target=tone_target,
                    figure_sharpness=recipe.get('sharpness', 1) if recipe else 1,
                    figure_crop_metadata=crop_metadata,
                    figure_scale_bar_overlay=scale_bar_overlay,
                    figure_scale_bar_position=scale_bar_position,
-                   figure_scale_unit=scale_unit, dm_reader=dm_reader)
+                   figure_scale_unit=scale_unit, dm_reader=dm_reader,
+                   background='white' if not recipe or recipe.get('background', 'white') == 'white' else '#101820')
     lines = _metadata_lines(slot, metadata_overlay or [])
     reserved = _metadata_reserved(width, lines)
     if slot.get('label_visible', True):

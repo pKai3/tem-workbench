@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,40 @@ from tem_workbench.figures.index import FigureMetadataIndex
 
 
 class FigureMetadataIndexTests(unittest.TestCase):
+    def test_preprocess_scope_respects_folder_subfolders_and_project_exclusions(self):
+        from tem_workbench.app.server import Workbench
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / 'source'
+            for relative in ('top.png', 'A/one.png', 'A/nested/two.png', 'A20/other.png', 'A/output/export.png'):
+                path = source / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                Image.new('L', (80, 60), 128).save(path)
+            app = SimpleNamespace(config={'output_root': str(root / 'output')}, engine=SimpleNamespace(sources=[
+                dict(id='project', name='Project', path=str(source), output=str(source / 'A/output'))]))
+            app.figure_sources = lambda body: Workbench.figure_sources(app, body)
+            app.figure_listing = lambda body: Workbench.figure_listing(app, body)
+            scope = dict(project='project', folder_filter='A', include_subfolders=False)
+            select = lambda body: Workbench.figure_preprocess_images(app, body)
+            names = lambda body: {Path(row['path']).name for row in select(body)}
+            self.assertEqual(names(scope), {'one.png'})
+            self.assertEqual(names({**scope, 'include_subfolders': True}), {'one.png', 'two.png'})
+            self.assertEqual(names({**scope, 'folder_filter': '.'}), {'top.png'})
+            self.assertEqual(names({**scope, 'folder_filter': ''}), {'top.png','one.png','two.png','other.png'})
+            self.assertEqual(names(dict(folder=str(source/'A'), folder_filter='nested')), {'two.png'})
+            for invalid in ('missing', 'A2', '../', 123):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    select({**scope, 'folder_filter': invalid})
+            # Exercise the actual worker, including forced reprocessing: only
+            # the selected file is inspected, never another cached/project row.
+            index = FigureMetadataIndex(root/'metadata.json')
+            with patch.object(creator, 'inspect_image', wraps=creator.inspect_image) as inspect:
+                index.start(None, force=True, image_loader=lambda:select(scope))
+                index.thread.join(timeout=15)
+            self.assertEqual(index.status()['state'], 'complete')
+            self.assertEqual(index.status()['done'], 1)
+            self.assertEqual([Path(call.args[0]).name for call in inspect.call_args_list], ['one.png'])
+
     def test_failed_ocr_is_reported_and_retried_without_forcing_a_rescan(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
