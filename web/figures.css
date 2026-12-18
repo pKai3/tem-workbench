@@ -169,3 +169,5 @@ dialog.fig-slot-dialog{height:calc(100dvh - 20px);overflow:hidden}
 
 .fig-crop-selection .fig-crop-rotate{position:absolute;left:50%;transform:translate(-50%,-50%);width:25px;height:25px;min-height:0;padding:0;display:grid;place-items:center;border:1px solid #121c28;border-radius:50%;background:#5dd6da;color:#10252a;font-size:17px;line-height:1;pointer-events:auto;touch-action:none;cursor:grab;z-index:1}
 .fig-crop-selection .fig-crop-rotate:active{cursor:grabbing}
+
+.fig-live-preview[data-panel-pending=true] .fig-annotation-frame,.fig-live-preview[data-panel-pending=true]>img{visibility:hidden}

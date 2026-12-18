@@ -642,13 +642,29 @@ def inspect_image(path, *, dm_reader=None):
                     scale_mode='metadata' if recorded.get('pixel_size_nm') else 'replace' if footer < height and bar else 'keep')
 
 
-def original_preview(path, *, dm_reader=None):
+def original_preview(path, *, dm_reader=None, display_slot=None, recipe=None):
     source = _source(path)
     with _open_image(source, dm_reader) as raw:
         if raw.width * raw.height > MAX_SOURCE_PIXELS:
             raise ValueError('This image is too large for the figure editor.')
         image = _display_image(raw).convert('RGB')
     image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    if display_slot is not None:
+        # Keep the entire source visible; only borrow the panel's display treatment.
+        slot = {**display_slot, 'path': path}
+        image = _white_balance(image, slot)
+        target = source_range = contrast_mean = None
+        if recipe and (recipe.get('match_tone') or slot.get('contrast', 1) != 1):
+            base_aspect = _figure_aspect(recipe)
+            target = _tone_targets(recipe, base_aspect, dm_reader).get(_tone_group(slot))
+            if target is not None or slot.get('contrast', 1) != 1:
+                reference = _panel(slot, 480, _slot_aspect(slot, base_aspect, recipe), False,
+                                   raw_only=True, figure_crop_metadata=recipe.get('crop_metadata', True),
+                                   dm_reader=dm_reader)
+                source_range = _tone_quantiles(reference) if target is not None else None
+                if slot.get('contrast', 1) != 1:
+                    contrast_mean = _contrast_mean(match_tone(reference, target, source_range))
+        image = _adjust_tone(image, slot, target, source_range=source_range, contrast_mean=contrast_mean)
     stream = BytesIO()
     image.save(stream, format='PNG')
     return 'data:image/png;base64,' + base64.b64encode(stream.getvalue()).decode('ascii')
@@ -1347,14 +1363,20 @@ def _white_balance(image, slot):
                         for gain in gains for value in range(256)])
 
 
-def _adjust_tone(image, slot, target):
-    image = match_tone(image, target)
+def _contrast_mean(image):
+    counts = image.convert('L').histogram()
+    return int(sum(value * count for value, count in enumerate(counts)) / (image.width * image.height) + .5)
+
+
+def _adjust_tone(image, slot, target, *, source_range=None, contrast_mean=None):
+    image = match_tone(image, target, source_range)
     brightness, contrast = float(slot.get('brightness', 1)), float(slot.get('contrast', 1))
     if not (math.isfinite(brightness) and math.isfinite(contrast)
             and .25 <= brightness <= 3 and .25 <= contrast <= 3):
         raise ValueError('Panel brightness and contrast must be between 0.25 and 3.')
     if contrast != 1:
-        image = ImageEnhance.Contrast(image).enhance(contrast)
+        image = (ImageEnhance.Contrast(image).enhance(contrast) if contrast_mean is None else
+                 Image.blend(Image.new('RGB', image.size, (contrast_mean,) * 3), image, contrast))
     if brightness != 1:
         image = ImageEnhance.Brightness(image).enhance(brightness)
     midtones = _colour_value(slot, 'midtones', 1, .5, 2)

@@ -538,7 +538,7 @@
    const w=old?baseWidth-old.left-old.right:0,h=old?baseHeight-old.top-old.bottom:0;
    const x=old?old.left+w/2-baseWidth/2:0,y=old?old.top+h/2-baseHeight/2:0;
    const swap=Math.abs(c)<1e-9;
-   angle=nextAngle;rotate.value=angle;
+   angle=nextAngle;rotate.value=angle.toFixed(1);
    [width,height]=rotatedSize(sourceWidth,sourceHeight,angle);fullHeight=angle?height:originalHeight;
    let trim=null;
    if(old&&angle===base)trim=old;
@@ -628,7 +628,7 @@
   pane.append(editor);pane.classList.add('fig-cropping');setPanelSection(dialog,'preview');resize.observe(area);
   done.focus();paint(saved());
   try{
-   const result=await api('figures/original',{path:slot.path});if(disposed)return;
+   const result=await api('figures/original',{path:slot.path,display_slot:slot,recipe});if(disposed)return;
    image.onload=()=>{
     if(disposed)return;fit();frame.focus();
     note.textContent='Drag to draw or move the crop. Corners resize; ↻ rotates. Shift-drag redraws. Release to apply.';
@@ -667,12 +667,15 @@
   const dialog=$('fig-slot-dialog'),slot=recipe.slots[selectedPanel],image=dialog.querySelector('.fig-live-preview img');
   const note=dialog.querySelector('.fig-live-preview-status');
   if(!dialog.open||!hasPanel(slot)||!image||!note)return;
-  note.textContent='Updating preview…';
+  const preview=image.closest('.fig-live-preview');
+  preview.dataset.panelPending='true';note.textContent='Updating preview…';
   panelPreviewTimer=setTimeout(async()=>{
    try{const result=await api('figures/panel',{slot:{...slot,annotations:[]},aspect:recipe.aspect,
     metadata_overlay:recipe.metadata_overlay,recipe,width:panelPreviewWidth()});
     if(revision!==panelPreviewRevision||!dialog.open)return;
-    image.src=result.image;note.textContent='';
+    const ready=new Image();ready.src=result.image;await ready.decode();
+    if(revision!==panelPreviewRevision||!dialog.open)return;
+    image.src=result.image;delete preview.dataset.panelPending;note.textContent='';
    }catch(error){if(revision===panelPreviewRevision&&dialog.open)note.textContent=error.message}
   },180);
  }
